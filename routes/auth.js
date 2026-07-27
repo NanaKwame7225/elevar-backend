@@ -139,4 +139,51 @@ router.post('/reject/:userId', requireAuth, requireRole('manager'), async (req, 
   res.json({ message: 'User rejected' });
 });
 
+// --- Any logged-in user changes their OWN password (needs current password) ---
+router.post('/change-password', requireAuth, async (req, res) => {
+  try {
+    const { currentPassword, newPassword } = req.body;
+    if (!currentPassword || !newPassword) {
+      return res.status(400).json({ error: 'Current and new password are required' });
+    }
+    if (newPassword.length < 6) {
+      return res.status(400).json({ error: 'New password must be at least 6 characters' });
+    }
+    const match = await bcrypt.compare(currentPassword, req.user.password);
+    if (!match) return res.status(401).json({ error: 'Current password is incorrect' });
+
+    req.user.password = await bcrypt.hash(newPassword, 10);
+    await req.user.save();
+    res.json({ message: 'Password changed successfully' });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// --- Manager resets a student's password (for locked-out students) ---
+// Manager sets a temporary password and tells the student, or the student
+// gets it by SMS so they can log in and change it themselves.
+router.post('/reset-password/:userId', requireAuth, requireRole('manager'), async (req, res) => {
+  try {
+    const { newPassword, notifyBySms } = req.body;
+    if (!newPassword || newPassword.length < 6) {
+      return res.status(400).json({ error: 'New password must be at least 6 characters' });
+    }
+    const target = await User.findById(req.params.userId);
+    if (!target) return res.status(404).json({ error: 'User not found' });
+
+    target.password = await bcrypt.hash(newPassword, 10);
+    await target.save();
+
+    if (notifyBySms) {
+      sendSMS(target.phone,
+        `Elevar Music Academy: your password has been reset to: ${newPassword} — please log in and change it.`
+      ).catch(() => {});
+    }
+    res.json({ message: `Password reset for ${target.name}` });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 module.exports = router;
