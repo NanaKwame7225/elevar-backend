@@ -7,6 +7,7 @@ const { initGridFS } = require('./gridfs');
 const authRoutes = require('./routes/auth');
 const courseRoutes = require('./routes/courses');
 const examRoutes = require('./routes/exams');
+const settingsRoutes = require('./routes/settings');
 
 const app = express();
 app.use(cors());
@@ -19,6 +20,7 @@ app.get('/', (req, res) => {
 app.use('/api/auth', authRoutes);
 app.use('/api/courses', courseRoutes);
 app.use('/api/exams', examRoutes);
+app.use('/api/settings', settingsRoutes);
 
 const PORT = process.env.PORT || 8080;
 const MONGO_URI = process.env.MONGO_URI;

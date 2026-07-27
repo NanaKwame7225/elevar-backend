@@ -1,6 +1,6 @@
 {
   "name": "elevar-backend",
-  "version": "1.0.1",
+  "version": "1.0.0",
   "description": "Elevar Music Academy backend - courses, exams, grades, SMS",
   "main": "server.js",
   "scripts": {
