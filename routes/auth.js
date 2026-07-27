@@ -1,0 +1,142 @@
+const express = require('express');
+const bcrypt = require('bcryptjs');
+const jwt = require('jsonwebtoken');
+const User = require('../models/User');
+const { requireAuth, requireRole, JWT_SECRET } = require('../middleware/auth');
+const { sendSMS, templates } = require('../utils/sms');
+
+const router = express.Router();
+
+// Anyone can register as a student. A 'manager' role can also be requested,
+// but per academy policy every new account (student or manager) starts
+// 'pending' until an existing approved manager approves it.
+router.post('/register', async (req, res) => {
+  try {
+    const { name, email, phone, password, role } = req.body;
+    if (!name || !email || !phone || !password) {
+      return res.status(400).json({ error: 'Name, email, phone, and password are required' });
+    }
+
+    const existing = await User.findOne({ email: email.toLowerCase() });
+    if (existing) return res.status(409).json({ error: 'An account with this email already exists' });
+
+    const hashed = await bcrypt.hash(password, 10);
+    const requestedRole = role === 'manager' ? 'manager' : 'student';
+
+    // The very first manager ever created is auto-approved (bootstrap case),
+    // otherwise every account needs approval from an existing manager.
+    const managerCount = await User.countDocuments({ role: 'manager', status: 'approved' });
+    const isBootstrapManager = requestedRole === 'manager' && managerCount === 0;
+
+    const user = await User.create({
+      name,
+      email: email.toLowerCase(),
+      phone,
+      password: hashed,
+      role: requestedRole,
+      status: isBootstrapManager ? 'approved' : 'pending'
+    });
+
+    if (!isBootstrapManager) {
+      sendSMS(phone, templates.registrationReceived(name)).catch(() => {});
+    }
+
+    res.status(201).json({
+      message: isBootstrapManager
+        ? 'Manager account created and auto-approved (first manager on this academy).'
+        : 'Registration received. An academy manager will review and approve your account.',
+      status: user.status
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.post('/login', async (req, res) => {
+  try {
+    const { email, password } = req.body;
+    const user = await User.findOne({ email: (email || '').toLowerCase() });
+    if (!user) return res.status(401).json({ error: 'Invalid email or password' });
+
+    const match = await bcrypt.compare(password, user.password);
+    if (!match) return res.status(401).json({ error: 'Invalid email or password' });
+
+    if (user.status === 'pending') {
+      return res.status(403).json({ error: 'Your account is still pending manager approval' });
+    }
+    if (user.status === 'rejected') {
+      return res.status(403).json({ error: 'Your account request was not approved. Contact the academy.' });
+    }
+
+    const token = jwt.sign({ id: user._id, role: user.role }, JWT_SECRET, { expiresIn: '7d' });
+    res.json({
+      token,
+      user: {
+        id: user._id, name: user.name, email: user.email, role: user.role,
+        level: user.level, instrument: user.instrument
+      }
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.get('/me', requireAuth, (req, res) => {
+  const u = req.user;
+  res.json({
+    id: u._id, name: u.name, email: u.email, phone: u.phone, role: u.role,
+    status: u.status, level: u.level, instrument: u.instrument
+  });
+});
+
+// --- Manager: list pending / all users, approve + assign level & instrument ---
+
+router.get('/pending', requireAuth, requireRole('manager'), async (req, res) => {
+  const pending = await User.find({ status: 'pending' }).select('-password').sort({ createdAt: 1 });
+  res.json(pending);
+});
+
+router.get('/students', requireAuth, requireRole('manager'), async (req, res) => {
+  const students = await User.find({ role: 'student' }).select('-password').sort({ createdAt: -1 });
+  res.json(students);
+});
+
+router.post('/approve/:userId', requireAuth, requireRole('manager'), async (req, res) => {
+  try {
+    const { level, instrument, role } = req.body;
+    const target = await User.findById(req.params.userId);
+    if (!target) return res.status(404).json({ error: 'User not found' });
+
+    if (target.role === 'student' && (!level || !instrument)) {
+      return res.status(400).json({ error: 'Level and instrument are required to approve a student' });
+    }
+
+    target.status = 'approved';
+    if (target.role === 'student') {
+      target.level = level;
+      target.instrument = instrument;
+    }
+    if (role) target.role = role; // manager can promote a pending account to 'manager' if needed
+    target.approvedBy = req.user._id;
+    target.approvedAt = new Date();
+    await target.save();
+
+    if (target.role === 'student') {
+      sendSMS(target.phone, templates.accountApproved(target.name, target.level, target.instrument)).catch(() => {});
+    }
+
+    res.json({ message: 'User approved', user: target });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.post('/reject/:userId', requireAuth, requireRole('manager'), async (req, res) => {
+  const target = await User.findById(req.params.userId);
+  if (!target) return res.status(404).json({ error: 'User not found' });
+  target.status = 'rejected';
+  await target.save();
+  res.json({ message: 'User rejected' });
+});
+
+module.exports = router;
