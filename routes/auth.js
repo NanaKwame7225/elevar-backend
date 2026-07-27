@@ -12,7 +12,7 @@ const router = express.Router();
 // 'pending' until an existing approved manager approves it.
 router.post('/register', async (req, res) => {
   try {
-    const { name, email, phone, password, role } = req.body;
+    const { name, email, phone, password, role, instrument, level } = req.body;
     if (!name || !email || !phone || !password) {
       return res.status(400).json({ error: 'Name, email, phone, and password are required' });
     }
@@ -34,6 +34,10 @@ router.post('/register', async (req, res) => {
       phone,
       password: hashed,
       role: requestedRole,
+      // Student's requested instrument/level — the manager confirms/adjusts these
+      // at approval. Stored up front so the manager sees the student's own choice.
+      level: requestedRole === 'student' ? (level || null) : null,
+      instrument: requestedRole === 'student' ? (instrument || null) : null,
       status: isBootstrapManager ? 'approved' : 'pending'
     });
 
@@ -181,6 +185,42 @@ router.post('/reset-password/:userId', requireAuth, requireRole('manager'), asyn
       ).catch(() => {});
     }
     res.json({ message: `Password reset for ${target.name}` });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// --- Manager edits a student's details (name, phone, level, instrument) ---
+router.put('/student/:userId', requireAuth, requireRole('manager'), async (req, res) => {
+  try {
+    const { name, phone, level, instrument } = req.body;
+    const target = await User.findById(req.params.userId);
+    if (!target) return res.status(404).json({ error: 'User not found' });
+    if (target.role !== 'student') return res.status(400).json({ error: 'Can only edit student accounts' });
+
+    if (name) target.name = name;
+    if (phone) target.phone = phone;
+    if (level) target.level = level;
+    if (instrument) target.instrument = instrument;
+    await target.save();
+    res.json({ message: 'Student updated', user: { id: target._id, name: target.name, phone: target.phone, level: target.level, instrument: target.instrument } });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// --- Manager deletes a student and their exam submissions ---
+router.delete('/student/:userId', requireAuth, requireRole('manager'), async (req, res) => {
+  try {
+    const target = await User.findById(req.params.userId);
+    if (!target) return res.status(404).json({ error: 'User not found' });
+    if (target.role !== 'student') return res.status(400).json({ error: 'Can only delete student accounts' });
+
+    // clean up their submissions too
+    const Submission = require('../models/Submission');
+    await Submission.deleteMany({ studentId: target._id }).catch(() => {});
+    await target.deleteOne();
+    res.json({ message: `${target.name} has been removed` });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
