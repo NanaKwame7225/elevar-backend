@@ -30,7 +30,7 @@ Replace the origin below with the exact deployed academy frontend origin:
 ```json
 [
   {
-    "AllowedOrigins": ["https://YOUR-ACTUAL-ACADEMY-FRONTEND-ORIGIN"],
+    "AllowedOrigins": ["https://nanakwame7225.github.io"],
     "AllowedMethods": ["GET", "PUT", "HEAD"],
     "AllowedHeaders": ["*"],
     "ExposeHeaders": ["ETag"],
