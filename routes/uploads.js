@@ -17,15 +17,15 @@ const CHUNK_BYTES = 8 * 1024 * 1024;
 const MAX_PARTS = Math.ceil(MAX_UPLOAD_BYTES / CHUNK_BYTES);
 const sessions = new Map();
 
-function safeName(v) { return String(v || 'download').replace(/[\\\\\\/\\r\\n"]/g, '_').slice(0, 240); }
+function safeName(v) { const slash = String.fromCharCode(92); return String(v || 'download').replaceAll('/', '_').replaceAll(slash, '_').replaceAll(String.fromCharCode(10), '_').replaceAll(String.fromCharCode(13), '_').replaceAll('"', '_').slice(0, 240); }
 function owned(id, userId) {
   const s = sessions.get(String(id));
   return s && s.createdBy === String(userId) ? s : null;
 }
 function mime(v) {
-  const s = String(v || 'application/octet-stream').trim().slice(0, 160);
-  return /^[\\w.+-]+\\/[\\w.+-]+(?:;[\\w=.+-]+)?$/.test(s) ? s : 'application/octet-stream';
-}
+  const parts = s.split('/');
+  if (parts.length !== 2 || parts.some(part => !part || ![...part].every(ch => /[A-Za-z0-9.+-]/.test(ch)))) return 'application/octet-stream';
+  return s;
 
 const router = express.Router();
 router.use(requireAuth, requireApproved);
