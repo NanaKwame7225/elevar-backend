@@ -2,8 +2,6 @@ const express = require('express');
 const Course = require('../models/Course');
 const { requireAuth, requireRole, requireApproved } = require('../middleware/auth');
 const { getGridFSBucket } = require('../gridfs');
-const { sendSMS, templates } = require('../utils/sms');
-const User = require('../models/User');
 
 const router = express.Router();
 const { courseDownloadUrl, deleteStoredFile } = require('./uploads');
