@@ -18,7 +18,8 @@ const { sendSMS, templates } = require('../utils/sms');
 const User = require('../models/User');
 
 const BUCKET = process.env.S3_BUCKET;
-const MAX_UPLOAD_BYTES = Number(process.env.MAX_UPLOAD_BYTES || 50000000000000); // 50 TB
+const R2_MAX_UPLOAD_BYTES = 5 * 1024 ** 4 - 5 * 1024 ** 3; // Cloudflare R2 multipart maximum: 4.995 TiB
+const MAX_UPLOAD_BYTES = Math.min(Number(process.env.MAX_UPLOAD_BYTES || R2_MAX_UPLOAD_BYTES), R2_MAX_UPLOAD_BYTES);
 const MAX_PARTS = 10000;
 const URL_TTL_SECONDS = 60 * 60;
 
@@ -73,7 +74,7 @@ router.post('/init', async (req, res) => {
     const size = Number(fileSize);
     if (kind !== 'course') return res.status(400).json({ error: 'Unsupported upload type' });
     if (!fileName || !Number.isSafeInteger(size) || size <= 0 || size > MAX_UPLOAD_BYTES) {
-      return res.status(400).json({ error: 'Invalid file name or file size. Maximum supported size is 50 TB.' });
+      return res.status(400).json({ error: 'Invalid file name or file size. Maximum supported size is 4.995 TiB (Cloudflare R2 limit).' });
     }
     if (!title || !level || !instrument) {
       return res.status(400).json({ error: 'Title, level and instrument are required' });
