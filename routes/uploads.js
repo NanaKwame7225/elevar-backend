@@ -19,8 +19,8 @@ const { sendSMS, templates } = require('../utils/sms');
 const User = require('../models/User');
 
 const BUCKET = process.env.S3_BUCKET;
-const R2_MAX_UPLOAD_BYTES = 5 * 1024 ** 4 - 5 * 1024 ** 3; // Cloudflare R2 multipart maximum: 4.995 TiB
-const MAX_UPLOAD_BYTES = Math.min(Number(process.env.MAX_UPLOAD_BYTES || R2_MAX_UPLOAD_BYTES), R2_MAX_UPLOAD_BYTES);
+const SUPABASE_MAX_UPLOAD_BYTES = 500 * 1024 ** 3; // Supabase paid-plan maximum: 500 GB per file
+const MAX_UPLOAD_BYTES = Math.min(Number(process.env.MAX_UPLOAD_BYTES || SUPABASE_MAX_UPLOAD_BYTES), SUPABASE_MAX_UPLOAD_BYTES);
 const MAX_PARTS = 10000;
 const URL_TTL_SECONDS = 60 * 60;
 
@@ -83,7 +83,7 @@ router.post('/init', async (req, res) => {
       if (!question) return res.status(400).json({ error: 'Invalid file-upload question' });
     }
     if (!fileName || !Number.isSafeInteger(size) || size <= 0 || size > MAX_UPLOAD_BYTES) {
-      return res.status(400).json({ error: 'Invalid file name or file size. Maximum supported size is 4.995 TiB (Cloudflare R2 limit).' });
+      return res.status(400).json({ error: 'Invalid file name or file size. Maximum supported size is 500 GB (Supabase Storage paid-plan limit).' });
     }
     if (kind === 'course' && (!title || !level || !instrument)) {
       return res.status(400).json({ error: 'Title, level and instrument are required' });
