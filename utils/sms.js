@@ -10,7 +10,7 @@ const MNOTIFY_SENDER_ID = process.env.MNOTIFY_SENDER_ID || 'ElevarMA'; // regist
  */
 async function sendSMS(recipients, message) {
   if (!MNOTIFY_API_KEY) {
-    console.warn('[sms] MNOTIFY_API_KEY not set - skipping SMS send. Message was:', message);
+    console.warn('[sms] MNOTIFY_API_KEY not set - skipping SMS send.');
     return { skipped: true };
   }
 
@@ -28,7 +28,8 @@ async function sendSMS(recipients, message) {
     });
     const data = await response.json();
     if (!response.ok) {
-      console.error('[sms] Mnotify error:', data);
+      console.error('[sms] Mnotify request failed with status:', response.status);
+      return { error: 'SMS provider rejected the request' };
     }
     return data;
   } catch (err) {
