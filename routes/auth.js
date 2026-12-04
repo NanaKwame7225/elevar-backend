@@ -109,7 +109,7 @@ router.post('/reset-password', async (req, res) => {
     const email = String(req.body.email || '').trim().toLowerCase();
     const code = String(req.body.code || '').trim();
     const newPassword = String(req.body.newPassword || '');
-    if (!email || !/^\\d{6}$/.test(code) || newPassword.length < 8) {
+    if (!email || !/^\d{6}$/.test(code) || newPassword.length < 8) {
       return res.status(400).json({ error: 'Enter your email, the 6-digit code, and a password of at least 8 characters.' });
     }
     const crypto = require('crypto');
