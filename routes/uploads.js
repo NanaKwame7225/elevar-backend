@@ -23,9 +23,11 @@ function owned(id, userId) {
   return s && s.createdBy === String(userId) ? s : null;
 }
 function mime(v) {
+  const s = String(v || 'application/octet-stream').trim().slice(0, 160);
   const parts = s.split('/');
   if (parts.length !== 2 || parts.some(part => !part || ![...part].every(ch => /[A-Za-z0-9.+-]/.test(ch)))) return 'application/octet-stream';
   return s;
+}
 
 const router = express.Router();
 router.use(requireAuth, requireApproved);
