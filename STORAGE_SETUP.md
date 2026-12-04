@@ -5,8 +5,8 @@ The academy portal now uses browser-to-object-storage multipart uploads. The app
 ## Supported files and size
 
 - Any file extension and MIME type, including MP3, WAV, MP4, MOV, PDF, ZIP and other archives.
-- The application default maximum is 50,000,000,000,000 bytes (50 TB), aligned to the AWS S3 multipart object ceiling. A 100 GB file is comfortably within this limit.
-- The actual ceiling is the lower of `MAX_UPLOAD_BYTES` and the configured storage provider's own limit. For Cloudflare R2 and other S3-compatible providers, check their object-size limits.
+- The application default maximum is 5,492,189,429,760 bytes (4.995 TiB), aligned to the AWS S3 multipart object ceiling. A 100 GB file is comfortably within this limit.
+- The backend caps uploads at Cloudflare R2's documented multipart maximum (4.995 TiB). Keep this value at or below the storage provider's limit.
 
 ## Required backend environment variables
 
@@ -19,7 +19,7 @@ Set these on the deployed backend service (the frontend currently calls the Rend
 | `S3_BUCKET` | Private bucket name |
 | `S3_ACCESS_KEY` | Storage access key ID |
 | `S3_SECRET_KEY` | Storage secret access key |
-| `MAX_UPLOAD_BYTES` | Optional byte ceiling; default is 50 TB |
+| `MAX_UPLOAD_BYTES` | Optional byte ceiling; default is 4.995 TiB |
 
 Do not commit real credentials to GitHub. Give the backend identity only the bucket permissions it needs: multipart create/upload/list/complete/abort, object read, and object delete.
 
@@ -30,7 +30,7 @@ Replace the origin below with the exact deployed academy frontend origin:
 ```json
 [
   {
-    "AllowedOrigins": ["https://YOUR-ACADEMY-FRONTEND.example"],
+    "AllowedOrigins": ["https://YOUR-ACTUAL-ACADEMY-FRONTEND-ORIGIN"],
     "AllowedMethods": ["GET", "PUT", "HEAD"],
     "AllowedHeaders": ["*"],
     "ExposeHeaders": ["ETag"],
@@ -63,3 +63,15 @@ Existing GridFS course records remain downloadable and deletable through the leg
 - Confirm manager deletion removes both the course record and stored object.
 
 A GitHub commit alone does not provision a bucket or set deployment secrets; those provider-side steps are required before large uploads can work in production.
+
+
+## Cloudflare R2 provisioning
+
+1. In Cloudflare Dashboard, open **R2 Object Storage** and create a private bucket named (for example) `elevar-academy-files`.
+2. In R2 → Manage R2 API Tokens, create an S3 API token scoped only to this bucket with Object Read & Write permissions. Copy the Access Key ID and Secret Access Key once.
+3. Copy the Cloudflare Account ID from the R2 overview. The endpoint is `https://<ACCOUNT_ID>.r2.cloudflarestorage.com`.
+4. Set `S3_ENDPOINT`, `S3_REGION=auto`, `S3_BUCKET`, `S3_ACCESS_KEY`, `S3_SECRET_KEY` and `MAX_UPLOAD_BYTES=5492189429760` on the Render service `elevar-backend`.
+5. Save and redeploy. Never place R2 credentials in the frontend or commit them to GitHub.
+
+R2's documented multipart limits: 5 MiB minimum part size (except final part), 5 GiB maximum part size, 10,000 parts, and a maximum multipart object upload of 4.995 TiB. A 100 GB file is supported. The frontend chooses equal-size chunks large enough to stay below 10,000 parts; all non-final chunks are at least 64 MiB.
+
