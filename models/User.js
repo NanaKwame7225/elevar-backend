@@ -17,6 +17,8 @@ const userSchema = new mongoose.Schema({
   approvedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
   approvedAt: { type: Date, default: null },
 
+  passwordResetCodeHash: { type: String, default: null },
+  passwordResetExpiresAt: { type: Date, default: null },
   createdAt: { type: Date, default: Date.now }
 });
 
