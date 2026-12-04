@@ -5,16 +5,16 @@ The academy portal now uses browser-to-object-storage multipart uploads. The app
 ## Supported files and size
 
 - Any file extension and MIME type, including MP3, WAV, MP4, MOV, PDF, ZIP and other archives.
-- The application default maximum is 5,492,189,429,760 bytes (4.995 TiB), aligned to the AWS S3 multipart object ceiling. A 100 GB file is comfortably within this limit.
+- The application default maximum is 5,492,189,429,760 bytes (4.995 TiB), aligned to Cloudflare R2's documented multipart object ceiling. A 100 GB file is comfortably within this limit.
 - The backend caps uploads at Cloudflare R2's documented multipart maximum (4.995 TiB). Keep this value at or below the storage provider's limit.
 
 ## Required backend environment variables
 
-Set these on the deployed backend service (the frontend currently calls the Render API URL):
+Set these on the deployed Render backend service `elevar-backend` (the frontend currently calls the Render API URL):
 
 | Variable | Purpose |
 | --- | --- |
-| `S3_ENDPOINT` | S3-compatible endpoint; leave blank for AWS S3 |
+| `S3_ENDPOINT` | `https://<ACCOUNT_ID>.r2.cloudflarestorage.com` |
 | `S3_REGION` | AWS region, or `auto` for Cloudflare R2 |
 | `S3_BUCKET` | Private bucket name |
 | `S3_ACCESS_KEY` | Storage access key ID |
@@ -23,7 +23,7 @@ Set these on the deployed backend service (the frontend currently calls the Rend
 
 Do not commit real credentials to GitHub. Give the backend identity only the bucket permissions it needs: multipart create/upload/list/complete/abort, object read, and object delete.
 
-## Bucket CORS
+## R2 bucket CORS
 
 Replace the origin below with the exact deployed academy frontend origin:
 
@@ -51,7 +51,7 @@ Add a storage lifecycle rule to abort incomplete multipart uploads after 7 days.
 4. Backend publishes the course record and notifies approved students in the matching level/instrument.
 5. Students and managers request `GET /api/courses/:id/download-url`; the browser downloads directly from private object storage using a short-lived signed URL.
 
-Existing GridFS course records remain downloadable and deletable through the legacy endpoint. New uploads use object storage.
+Existing GridFS course records remain downloadable and deletable through the legacy endpoint. New course materials and student exam-answer attachments use R2 multipart storage.
 
 ## Go-live verification
 
