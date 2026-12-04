@@ -9,11 +9,12 @@ const mongoose = require('mongoose');
 const {
   S3Client, CreateMultipartUploadCommand, UploadPartCommand,
   CompleteMultipartUploadCommand, AbortMultipartUploadCommand,
-  GetObjectCommand, DeleteObjectCommand
+  GetObjectCommand, HeadObjectCommand, DeleteObjectCommand
 } = require('@aws-sdk/client-s3');
 const { getSignedUrl } = require('@aws-sdk/s3-request-presigner');
 const { requireAuth, requireRole, requireApproved } = require('../middleware/auth');
 const Course = require('../models/Course');
+const Exam = require('../models/Exam');
 const { sendSMS, templates } = require('../utils/sms');
 const User = require('../models/User');
 
@@ -63,34 +64,42 @@ function ownedSessionQuery(uploadId, userId) {
 }
 
 const router = express.Router();
-router.use(requireAuth, requireApproved, requireRole('manager'));
+router.use(requireAuth, requireApproved);
 
 router.post('/init', async (req, res) => {
   let storageUploadId;
   let key;
   try {
     requireStorageConfig();
-    const { kind = 'course', title, description, level, instrument, fileName, fileSize, contentType } = req.body || {};
+    const { kind = 'course', title, description, level, instrument, fileName, fileSize, contentType, examId, questionId } = req.body || {};
     const size = Number(fileSize);
-    if (kind !== 'course') return res.status(400).json({ error: 'Unsupported upload type' });
+    if (!['course', 'exam-answer'].includes(kind)) return res.status(400).json({ error: 'Unsupported upload type' });
+    if (kind === 'course' && req.user.role !== 'manager') return res.status(403).json({ error: 'Only managers can upload course materials' });
+    if (kind === 'exam-answer') {
+      if (req.user.role !== 'student') return res.status(403).json({ error: 'Only students can upload exam answers' });
+      const exam = await Exam.findById(examId);
+      if (!exam || exam.level !== req.user.level || exam.instrument !== req.user.instrument) return res.status(404).json({ error: 'Exam not found for your assigned level and instrument' });
+      const question = exam.questions.find(q => String(q._id) === String(questionId) && q.type === 'file');
+      if (!question) return res.status(400).json({ error: 'Invalid file-upload question' });
+    }
     if (!fileName || !Number.isSafeInteger(size) || size <= 0 || size > MAX_UPLOAD_BYTES) {
       return res.status(400).json({ error: 'Invalid file name or file size. Maximum supported size is 4.995 TiB (Cloudflare R2 limit).' });
     }
-    if (!title || !level || !instrument) {
+    if (kind === 'course' && (!title || !level || !instrument)) {
       return res.status(400).json({ error: 'Title, level and instrument are required' });
     }
-    key = `courses/${req.user._id}/${Date.now()}-${crypto.randomBytes(12).toString('hex')}-${safeFileName(fileName)}`;
+    key = kind === 'course' ? `courses/${req.user._id}/${Date.now()}-${crypto.randomBytes(12).toString('hex')}-${safeFileName(fileName)}` : `exam-answers/${req.user._id}/${examId}/${questionId}/${Date.now()}-${crypto.randomBytes(12).toString('hex')}-${safeFileName(fileName)}`;
     const created = await s3.send(new CreateMultipartUploadCommand({
       Bucket: BUCKET, Key: key,
       ContentType: contentType || 'application/octet-stream',
-      Metadata: { uploadedby: String(req.user._id) }
+      Metadata: { uploadedby: String(req.user._id), kind, ...(examId ? { examid: String(examId), questionid: String(questionId) } : {}) }
     }));
     storageUploadId = created.UploadId;
     if (!storageUploadId) throw new Error('Storage did not return an upload session');
     const session = await UploadSession.create({
       s3UploadId: storageUploadId, key, fileName: safeFileName(fileName), fileSize: size,
       contentType: contentType || 'application/octet-stream',
-      meta: { kind, title, description: description || '', level, instrument },
+      meta: { kind, title, description: description || '', level, instrument, examId, questionId },
       createdBy: String(req.user._id)
     });
     res.status(201).json({ uploadId: session._id, partSizeHint: 64 * 1024 * 1024, maxParts: MAX_PARTS });
@@ -113,6 +122,7 @@ router.post('/part-url', async (req, res) => {
     }
     const session = await UploadSession.findOne(ownedSessionQuery(uploadId, req.user._id));
     if (!session) return res.status(404).json({ error: 'Upload session not found' });
+    if ((session.meta.kind === 'course' && req.user.role !== 'manager') || (session.meta.kind === 'exam-answer' && req.user.role !== 'student')) return res.status(403).json({ error: 'Not authorized for this upload' });
     const url = await getSignedUrl(s3, new UploadPartCommand({
       Bucket: BUCKET, Key: session.key, UploadId: session.s3UploadId, PartNumber: part
     }), { expiresIn: URL_TTL_SECONDS });
@@ -129,6 +139,7 @@ router.post('/complete', async (req, res) => {
     const { uploadId, parts } = req.body || {};
     const session = await UploadSession.findOne(ownedSessionQuery(uploadId, req.user._id));
     if (!session) return res.status(404).json({ error: 'Upload session not found' });
+    if ((session.meta.kind === 'course' && req.user.role !== 'manager') || (session.meta.kind === 'exam-answer' && req.user.role !== 'student')) return res.status(403).json({ error: 'Not authorized for this upload' });
     if (!Array.isArray(parts) || parts.length < 1 || parts.length > MAX_PARTS) {
       return res.status(400).json({ error: 'Invalid multipart manifest' });
     }
@@ -150,6 +161,10 @@ router.post('/complete', async (req, res) => {
       Bucket: BUCKET, Key: session.key, UploadId: session.s3UploadId,
       MultipartUpload: { Parts: ordered }
     }));
+    if (session.meta.kind === 'exam-answer') {
+      await UploadSession.deleteOne({ _id: session._id });
+      return res.json({ ok: true, fileRef: { fileKey: session.key, fileName: session.fileName, fileSize: session.fileSize, contentType: session.contentType, questionId: session.meta.questionId }});
+    }
     const course = await Course.create({
       title: session.meta.title, description: session.meta.description || '',
       level: session.meta.level, instrument: session.meta.instrument,
@@ -212,10 +227,24 @@ async function courseDownloadUrl(req, res) {
   }
 }
 
+async function verifyExamAnswerFile(fileKey, userId, examId, questionId) {
+  const prefix = 'exam-answers/' + userId + '/' + examId + '/' + questionId + '/';
+  if (typeof fileKey !== 'string' || !fileKey.startsWith(prefix)) return null;
+  requireStorageConfig();
+  const result = await s3.send(new HeadObjectCommand({ Bucket: BUCKET, Key: fileKey }));
+  if (!result.Metadata || result.Metadata.uploadedby !== String(userId) || result.Metadata.examid !== String(examId) || result.Metadata.questionid !== String(questionId)) return null;
+  return { fileKey, contentType: result.ContentType || 'application/octet-stream', fileSize: result.ContentLength || 0 };
+}
+
+async function getObjectDownloadUrl(key, fileName) {
+  requireStorageConfig();
+  const command = new GetObjectCommand({ Bucket: BUCKET, Key: key, ResponseContentDisposition: "attachment; filename*=UTF-8''" + encodeURIComponent(safeFileName(fileName)) });
+  return getSignedUrl(s3, command, { expiresIn: 60 * 60 * 6 });
+}
 async function deleteStoredFile(key) {
   if (!key) return;
   requireStorageConfig();
   await s3.send(new DeleteObjectCommand({ Bucket: BUCKET, Key: key }));
 }
 
-module.exports = { uploadsRouter: router, courseDownloadUrl, deleteStoredFile };
+module.exports = { uploadsRouter: router, courseDownloadUrl, deleteStoredFile, verifyExamAnswerFile, getObjectDownloadUrl };
