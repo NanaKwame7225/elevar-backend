@@ -85,6 +85,47 @@ router.post('/login', async (req, res) => {
   }
 });
 
+
+router.post('/forgot-password', async (req, res) => {
+  try {
+    const email = String(req.body.email || '').trim().toLowerCase();
+    const user = email ? await User.findOne({ email }) : null;
+    if (user && user.phone) {
+      const crypto = require('crypto');
+      const code = String(crypto.randomInt(100000, 1000000));
+      user.passwordResetCodeHash = crypto.createHash('sha256').update(code).digest('hex');
+      user.passwordResetExpiresAt = new Date(Date.now() + 10 * 60 * 1000);
+      await user.save();
+      await sendSMS(user.phone, `Elevar Music Academy password reset code: ${code}. It expires in 10 minutes. If you did not request this, ignore this message.`);
+    }
+    res.json({ message: 'If an account matches that email, a reset code has been sent to its registered phone number.' });
+  } catch (err) {
+    res.status(500).json({ error: 'Could not start password recovery. Please try again.' });
+  }
+});
+
+router.post('/reset-password', async (req, res) => {
+  try {
+    const email = String(req.body.email || '').trim().toLowerCase();
+    const code = String(req.body.code || '').trim();
+    const newPassword = String(req.body.newPassword || '');
+    if (!email || !/^\d{6}$/.test(code) || newPassword.length < 8) {
+      return res.status(400).json({ error: 'Enter your email, the 6-digit code, and a password of at least 8 characters.' });
+    }
+    const crypto = require('crypto');
+    const hash = crypto.createHash('sha256').update(code).digest('hex');
+    const user = await User.findOne({ email, passwordResetCodeHash: hash, passwordResetExpiresAt: { $gt: new Date() } });
+    if (!user) return res.status(400).json({ error: 'Invalid or expired reset code. Request a new code.' });
+    user.password = await bcrypt.hash(newPassword, 12);
+    user.passwordResetCodeHash = null;
+    user.passwordResetExpiresAt = null;
+    await user.save();
+    res.json({ message: 'Password reset successfully. You can now log in.' });
+  } catch (err) {
+    res.status(500).json({ error: 'Could not reset password. Please try again.' });
+  }
+});
+
 router.get('/me', requireAuth, (req, res) => {
   const u = req.user;
   res.json({
@@ -169,25 +210,22 @@ router.post('/change-password', requireAuth, async (req, res) => {
 // gets it by SMS so they can log in and change it themselves.
 router.post('/reset-password/:userId', requireAuth, requireRole('manager'), async (req, res) => {
   try {
-    const { newPassword, notifyBySms } = req.body;
-    if (!newPassword || newPassword.length < 6) {
-      return res.status(400).json({ error: 'New password must be at least 6 characters' });
-    }
     const target = await User.findById(req.params.userId);
-    if (!target) return res.status(404).json({ error: 'User not found' });
-
-    target.password = await bcrypt.hash(newPassword, 10);
+    if (!target || target.role !== 'student') return res.status(404).json({ error: 'Student account not found' });
+    const crypto = require('crypto');
+    const temporaryPassword = crypto.randomBytes(9).toString('base64url');
+    target.password = await bcrypt.hash(temporaryPassword, 12);
+    target.passwordResetCodeHash = null;
+    target.passwordResetExpiresAt = null;
     await target.save();
-
-    if (notifyBySms) {
-      sendSMS(target.phone,
-        `Elevar Music Academy: your password has been reset to: ${newPassword} — please log in and change it.`
-      ).catch(() => {});
-    }
-    res.json({ message: `Password reset for ${target.name}` });
-  } catch (err) {
-    res.status(500).json({ error: err.message });
-  }
+    const smsResult = await sendSMS(target.phone, `Elevar Music Academy: Your password has been reset by the academy manager. Temporary password: ${temporaryPassword}. Please log in and change it immediately.`);
+    res.json({
+      message: smsResult && !smsResult.skipped && !smsResult.error
+        ? `A temporary password was sent to ${target.name}'s registered phone.`
+        : `SMS could not be confirmed. Share this temporary password securely with ${target.name}.`,
+      ...(smsResult && (smsResult.skipped || smsResult.error) ? { temporaryPassword } : {})
+    });
+  } catch (err) { res.status(500).json({ error: 'Could not reset the student password.' }); }
 });
 
 // --- Manager edits a student's details (name, phone, level, instrument) ---
