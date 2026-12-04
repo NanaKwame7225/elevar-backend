@@ -215,7 +215,7 @@ async function courseDownloadUrl(req, res) {
         (course.level !== req.user.level || course.instrument !== req.user.instrument)) {
       return res.status(403).json({ error: 'This material is not assigned to your level/instrument' });
     }
-    if (!course.fileKey) return res.status(409).json({ error: 'This is an older library item; use the legacy download endpoint' });
+    if (!course.fileKey) return res.json({ legacy: true, downloadPath: `/api/courses/${course._id}/download` });
     const url = await getSignedUrl(s3, new GetObjectCommand({
       Bucket: BUCKET, Key: course.fileKey,
       ResponseContentDisposition: `attachment; filename*=UTF-8''${encodeURIComponent(safeFileName(course.fileName))}`
