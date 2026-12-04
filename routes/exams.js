@@ -201,8 +201,16 @@ router.get('/submissions/:submissionId/file/:questionId', requireAuth, async (re
 
     if (!ans.fileId) return res.status(404).json({ error: 'File not found' });
     const { getGridFSBucket } = require('../gridfs');
-    res.set('Content-Disposition', `attachment; filename="${ans.fileName}"`);
-    getGridFSBucket().openDownloadStream(ans.fileId).pipe(res);
+    const safeName = String(ans.fileName || 'exam-answer').replaceAll('/', '_').replaceAll(String.fromCharCode(92), '_').replaceAll(String.fromCharCode(10), '_').replaceAll(String.fromCharCode(13), '_').replaceAll('"', '_');
+    res.set('Content-Type', ans.contentType || 'application/octet-stream');
+    res.set('Content-Disposition', "attachment; filename*=UTF-8''" + encodeURIComponent(safeName));
+    const stream = getGridFSBucket().openDownloadStream(ans.fileId);
+    stream.on('error', err => {
+      console.error('[exams:answer-download]', err);
+      if (!res.headersSent) res.status(404).json({ error: 'Stored exam answer could not be found.' });
+      else res.destroy(err);
+    });
+    stream.pipe(res);
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
