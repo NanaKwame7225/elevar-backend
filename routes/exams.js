@@ -1,14 +1,12 @@
 const express = require('express');
-const multer = require('multer');
 const Exam = require('../models/Exam');
 const Submission = require('../models/Submission');
 const User = require('../models/User');
 const { requireAuth, requireRole, requireApproved } = require('../middleware/auth');
-const { getGridFSBucket } = require('../gridfs');
 const { sendSMS, templates } = require('../utils/sms');
 
 const router = express.Router();
-const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 100 * 1024 * 1024 } });
+const { verifyExamAnswerFile, getObjectDownloadUrl } = require('./uploads');
 
 // --- Manager creates an exam (mix of mcq / file questions) ---
 router.post('/', requireAuth, requireRole('manager'), async (req, res) => {
@@ -67,7 +65,7 @@ router.get('/', requireAuth, requireApproved, async (req, res) => {
 });
 
 // --- Student submits answers (mixed mcq + file). Auto-grades mcq immediately. ---
-router.post('/:id/submit', requireAuth, requireRole('student'), requireApproved, upload.any(), async (req, res) => {
+router.post('/:id/submit', requireAuth, requireRole('student'), requireApproved, async (req, res) => {
   try {
     const exam = await Exam.findById(req.params.id);
     if (!exam) return res.status(404).json({ error: 'Exam not found' });
@@ -76,8 +74,8 @@ router.post('/:id/submit', requireAuth, requireRole('student'), requireApproved,
     if (existing) return res.status(409).json({ error: 'You have already submitted this exam' });
 
     // answers field is a JSON string: [{questionId, selectedIndex}] for mcq questions
-    const mcqAnswers = req.body.answers ? JSON.parse(req.body.answers) : [];
-    const bucket = getGridFSBucket();
+    const mcqAnswers = Array.isArray(req.body.answers) ? req.body.answers : [];
+    const fileAnswers = Array.isArray(req.body.fileAnswers) ? req.body.fileAnswers : [];
 
     let totalPoints = 0;
     let scoredPoints = 0;
@@ -100,18 +98,19 @@ router.post('/:id/submit', requireAuth, requireRole('student'), requireApproved,
       } else {
         // file question: find matching uploaded file by fieldname === questionId
         hasFileQuestion = true;
-        const file = (req.files || []).find(f => f.fieldname === String(q._id));
-        let fileId = null, fileName = null;
-
-        if (file) {
-          const uploadStream = bucket.openUploadStream(file.originalname, { contentType: file.mimetype });
-          uploadStream.end(file.buffer);
-          fileId = uploadStream.id;
-          fileName = file.originalname;
+        const file = fileAnswers.find(f => String(f.questionId) === String(q._id));
+        let verified = null;
+        if (file && file.fileKey) {
+          verified = await verifyExamAnswerFile(file.fileKey, req.user._id, exam._id, q._id);
+          if (!verified) return res.status(400).json({ error: 'An uploaded exam file is invalid or does not belong to you' });
         }
-
         answerDocs.push({
-          questionId: q._id, type: 'file', fileId, fileName, manualScore: null
+          questionId: q._id, type: 'file',
+          fileKey: verified ? verified.fileKey : null,
+          fileName: verified ? file.fileName : null,
+          contentType: verified ? verified.contentType : 'application/octet-stream',
+          fileSize: verified ? verified.fileSize : 0,
+          manualScore: null
         });
       }
     }
@@ -200,9 +199,14 @@ router.get('/submissions/:submissionId/file/:questionId', requireAuth, async (re
     const ans = submission.answers.find(a => String(a.questionId) === req.params.questionId);
     if (!ans || !ans.fileId) return res.status(404).json({ error: 'File not found' });
 
-    const bucket = getGridFSBucket();
+    if (ans.fileKey) {
+      const url = await getObjectDownloadUrl(ans.fileKey, ans.fileName);
+      return res.redirect(302, url);
+    }
+    if (!ans.fileId) return res.status(404).json({ error: 'File not found' });
+    const { getGridFSBucket } = require('../gridfs');
     res.set('Content-Disposition', `attachment; filename="${ans.fileName}"`);
-    bucket.openDownloadStream(ans.fileId).pipe(res);
+    getGridFSBucket().openDownloadStream(ans.fileId).pipe(res);
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
