@@ -11,6 +11,9 @@ const answerSchema = new mongoose.Schema({
 
   // File answer (GridFS)
   fileId: { type: mongoose.Schema.Types.ObjectId, default: null },
+  fileKey: { type: String, default: null },
+  contentType: { type: String, default: 'application/octet-stream' },
+  fileSize: { type: Number, default: 0 },
   fileName: { type: String, default: null },
   manualScore: { type: Number, default: null }, // set by manager when grading file answers
   feedback: { type: String, default: '' }

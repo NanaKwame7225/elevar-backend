@@ -8,6 +8,7 @@ const authRoutes = require('./routes/auth');
 const courseRoutes = require('./routes/courses');
 const examRoutes = require('./routes/exams');
 const settingsRoutes = require('./routes/settings');
+const { uploadsRouter } = require('./routes/uploads');
 
 const app = express();
 app.use(cors());
@@ -21,6 +22,7 @@ app.use('/api/auth', authRoutes);
 app.use('/api/courses', courseRoutes);
 app.use('/api/exams', examRoutes);
 app.use('/api/settings', settingsRoutes);
+app.use('/api/uploads', uploadsRouter);
 
 const PORT = process.env.PORT || 8080;
 const MONGO_URI = process.env.MONGO_URI;
