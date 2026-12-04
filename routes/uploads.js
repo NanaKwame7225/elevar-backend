@@ -20,7 +20,13 @@ const sessions = new Map();
 function safeName(v) { const slash = String.fromCharCode(92); return String(v || 'download').replaceAll('/', '_').replaceAll(slash, '_').replaceAll(String.fromCharCode(10), '_').replaceAll(String.fromCharCode(13), '_').replaceAll('"', '_').slice(0, 240); }
 function owned(id, userId) {
   const s = sessions.get(String(id));
-  return s && s.createdBy === String(userId) ? s : null;
+  if (!s || s.createdBy !== String(userId)) return null;
+  if (Date.now() - s.createdAt > 6 * 60 * 60 * 1000) {
+    sessions.delete(String(id));
+    try { s.stream.abort(); } catch (_) {}
+    return null;
+  }
+  return s;
 }
 function mime(v) {
   const s = String(v || 'application/octet-stream').trim().slice(0, 160);
@@ -65,7 +71,7 @@ router.post('/init', async (req, res) => {
       examId: examId ? String(examId) : null,
       questionId: questionId ? String(questionId) : null,
       fileName: filename, fileSize: size, contentType: contentTypeValue,
-      received: 0, nextPart: 1
+      received: 0, nextPart: 1, createdAt: Date.now()
     });
     res.status(201).json({ uploadId: id, partSizeHint: CHUNK_BYTES, maxParts: MAX_PARTS, storage: 'MongoDB GridFS' });
   } catch (err) {
