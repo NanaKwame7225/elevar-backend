@@ -17,7 +17,7 @@ const CHUNK_BYTES = 8 * 1024 * 1024;
 const MAX_PARTS = Math.ceil(MAX_UPLOAD_BYTES / CHUNK_BYTES);
 const sessions = new Map();
 
-function safeName(v) { return String(v || 'download').replace(/[\\/\\r\\n"]/g, '_').slice(0, 240); }
+function safeName(v) { return String(v || 'download').replace(/[\\\\\\/\\r\\n"]/g, '_').slice(0, 240); }
 function owned(id, userId) {
   const s = sessions.get(String(id));
   return s && s.createdBy === String(userId) ? s : null;
