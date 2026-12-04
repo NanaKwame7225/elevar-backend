@@ -28,7 +28,7 @@ const PORT = process.env.PORT || 8080;
 const MONGO_URI = process.env.MONGO_URI;
 
 if (!MONGO_URI) {
-  console.error('MONGO_URI is not set. Add it in Railway variables.');
+  console.error('MONGO_URI is not set. Add it in Render environment variables.');
   process.exit(1);
 }
 

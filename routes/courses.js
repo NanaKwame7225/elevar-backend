@@ -43,10 +43,18 @@ router.get('/:id/download', requireAuth, requireApproved, async (req, res) => {
       return res.status(403).json({ error: 'This content is not assigned to your level/instrument' });
     }
 
+    if (!course.fileId) return res.status(404).json({ error: 'This file is not available in academy storage.' });
     const bucket = getGridFSBucket();
-    res.set('Content-Type', course.fileType || 'application/octet-stream');
-    res.set('Content-Disposition', `attachment; filename="${course.fileName}"`);
-    bucket.openDownloadStream(course.fileId).pipe(res);
+    const safeName = String(course.fileName || 'course-material').replace(/[\\/\\r\\n"]/g, '_');
+    res.set('Content-Type', course.contentType || course.fileType || 'application/octet-stream');
+    res.set('Content-Disposition', "attachment; filename*=UTF-8''" + encodeURIComponent(safeName));
+    const stream = bucket.openDownloadStream(course.fileId);
+    stream.on('error', err => {
+      console.error('[courses:download]', err);
+      if (!res.headersSent) res.status(404).json({ error: 'Stored file could not be found.' });
+      else res.destroy(err);
+    });
+    stream.pipe(res);
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
