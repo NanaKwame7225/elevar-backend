@@ -7,7 +7,9 @@ const courseSchema = new mongoose.Schema({
   instrument: { type: String, required: true }, // Piano, Guitar, Violin, Voice, Drums, Music Theory, etc
 
   // File stored in GridFS (persists across Railway restarts, unlike local disk)
-  fileId: { type: mongoose.Schema.Types.ObjectId, required: true },
+  fileId: { type: mongoose.Schema.Types.ObjectId, default: null },
+  fileKey: { type: String, default: null },
+  contentType: { type: String, default: 'application/octet-stream' },
   fileName: { type: String, required: true },
   fileType: { type: String, default: '' },
   fileSize: { type: Number, default: 0 },
