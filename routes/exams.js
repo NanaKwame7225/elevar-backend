@@ -6,7 +6,7 @@ const { requireAuth, requireRole, requireApproved } = require('../middleware/aut
 const { sendSMS, templates } = require('../utils/sms');
 
 const router = express.Router();
-const { verifyExamAnswerFile, getObjectDownloadUrl } = require('./uploads');
+const { verifyExamAnswerFile } = require('./uploads');
 
 // --- Manager creates an exam (mix of mcq / file questions) ---
 router.post('/', requireAuth, requireRole('manager'), async (req, res) => {
@@ -100,13 +100,13 @@ router.post('/:id/submit', requireAuth, requireRole('student'), requireApproved,
         hasFileQuestion = true;
         const file = fileAnswers.find(f => String(f.questionId) === String(q._id));
         let verified = null;
-        if (file && file.fileKey) {
-          verified = await verifyExamAnswerFile(file.fileKey, req.user._id, exam._id, q._id);
+        if (file && file.fileId) {
+          verified = await verifyExamAnswerFile(file.fileId, req.user._id, exam._id, q._id);
           if (!verified) return res.status(400).json({ error: 'An uploaded exam file is invalid or does not belong to you' });
         }
         answerDocs.push({
           questionId: q._id, type: 'file',
-          fileKey: verified ? verified.fileKey : null,
+          fileId: verified ? verified.fileId : null,
           fileName: verified ? file.fileName : null,
           contentType: verified ? verified.contentType : 'application/octet-stream',
           fileSize: verified ? verified.fileSize : 0,
@@ -199,10 +199,6 @@ router.get('/submissions/:submissionId/file/:questionId', requireAuth, async (re
     const ans = submission.answers.find(a => String(a.questionId) === req.params.questionId);
     if (!ans || !ans.fileId) return res.status(404).json({ error: 'File not found' });
 
-    if (ans.fileKey) {
-      const url = await getObjectDownloadUrl(ans.fileKey, ans.fileName);
-      return res.redirect(302, url);
-    }
     if (!ans.fileId) return res.status(404).json({ error: 'File not found' });
     const { getGridFSBucket } = require('../gridfs');
     res.set('Content-Disposition', `attachment; filename="${ans.fileName}"`);
