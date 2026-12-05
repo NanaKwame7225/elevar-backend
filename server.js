@@ -5,6 +5,7 @@ const mongoose = require('mongoose');
 const { initGridFS } = require('./gridfs');
 
 const authRoutes = require('./routes/auth');
+const academyCourseRoutes = require('./routes/academy-courses');
 const courseRoutes = require('./routes/courses');
 const examRoutes = require('./routes/exams');
 const settingsRoutes = require('./routes/settings');
@@ -41,6 +42,7 @@ app.get('/health', (req, res) => {
 });
 
 app.use('/api/auth', authRoutes);
+app.use('/api/academy-courses', academyCourseRoutes);
 app.use('/api/courses', courseRoutes);
 app.use('/api/exams', examRoutes);
 app.use('/api/settings', settingsRoutes);
