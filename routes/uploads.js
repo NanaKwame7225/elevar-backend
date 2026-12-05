@@ -45,7 +45,7 @@ function mime(v) {
 
 
 const MAX_WATERMARK_VIDEO_BYTES = Number(process.env.MAX_WATERMARK_VIDEO_BYTES || 2 * 1024 ** 3);
-const WATERMARK_TEXT = 'Lesson by Mr. Agya Yaw Asomani';
+const WATERMARK_TEXT = 'Elevar Music Academy';
 const MAX_WATERMARK_DOCUMENT_BYTES = Number(process.env.MAX_WATERMARK_DOCUMENT_BYTES || 250 * 1024 ** 2);
 
 // Permanently burns the academy watermark into the video pixels before the
