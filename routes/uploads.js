@@ -291,8 +291,17 @@ router.post('/complete', async (req, res) => {
       } });
     }
 
-    if (String(s.contentType || '').toLowerCase().startsWith('video/')) {
+    const originalUploadedFileId = s.fileId;
+    const uploadMime = String(s.contentType || '').toLowerCase();
+    const isPdf = uploadMime === 'application/pdf' || String(s.fileName || '').toLowerCase().endsWith('.pdf');
+    if (uploadMime.startsWith('video/')) {
       const processed = await watermarkVideo(s.fileId, s.fileName, req.user._id);
+      s.fileId = processed.fileId;
+      s.fileName = processed.fileName;
+      s.fileSize = processed.fileSize;
+      s.contentType = processed.contentType;
+    } else if (isPdf) {
+      const processed = await watermarkPdf(s.fileId, s.fileName, req.user._id);
       s.fileId = processed.fileId;
       s.fileName = processed.fileName;
       s.fileSize = processed.fileSize;
@@ -305,6 +314,9 @@ router.post('/complete', async (req, res) => {
       fileSize: s.fileSize, contentType: s.contentType, fileType: s.contentType,
       uploadedBy: req.user._id
     });
+    if (uploadMime.startsWith('video/') || isPdf) {
+      await getGridFSBucket().delete(originalUploadedFileId).catch(err => console.error('[uploads:original-cleanup]', err.message));
+    }
     try {
       const students = await User.find({ role: 'student', status: 'approved', level: course.level, instrument: course.instrument }).select('phone');
       const recipients = students.map(x => x.phone).filter(Boolean);
