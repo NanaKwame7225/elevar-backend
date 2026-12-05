@@ -236,8 +236,8 @@ router.get('/storage-audit', requireRole('manager'), async (req, res) => {
     const chunksCollection = db.collection('fs.chunks');
     const [databaseStats, fileStats, chunkStats, courseRefs, gridFiles, collectionNames] = await Promise.all([
       db.command({ dbStats: 1, scale: 1 }),
-      filesCollection.stats().catch(() => null),
-      chunksCollection.stats().catch(() => null),
+      db.command({ collStats: 'fs.files', scale: 1 }).catch(() => null),
+      db.command({ collStats: 'fs.chunks', scale: 1 }).catch(() => null),
       Course.find({ fileId: { $ne: null } }).select('_id fileId title fileName fileSize contentType').lean(),
       filesCollection.find({}, { projection: { _id: 1, filename: 1, length: 1, contentType: 1, metadata: 1, uploadDate: 1 } }).toArray(),
       db.listCollections({}, { nameOnly: true }).toArray()
