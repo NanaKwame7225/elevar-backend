@@ -5,7 +5,7 @@
 const express = require('express');
 const crypto = require('crypto');
 const mongoose = require('mongoose');
-const { requireAuth, requireApproved } = require('../middleware/auth');
+const { requireAuth, requireApproved, requireRole } = require('../middleware/auth');
 const { getGridFSBucket } = require('../gridfs');
 const Course = require('../models/Course');
 const Exam = require('../models/Exam');
@@ -226,6 +226,67 @@ async function migrateExistingCourseWatermarks() {
 }
 
 const router = express.Router();
+router.use(requireAuth, requireApproved);
+
+// Read-only storage audit. This route never deletes or modifies academy data.
+router.get('/storage-audit', requireRole('manager'), async (req, res) => {
+  try {
+    const db = mongoose.connection.db;
+    const filesCollection = db.collection('fs.files');
+    const chunksCollection = db.collection('fs.chunks');
+    const [databaseStats, fileStats, chunkStats, courseRefs, gridFiles, collectionNames] = await Promise.all([
+      db.command({ dbStats: 1, scale: 1 }),
+      filesCollection.stats().catch(() => null),
+      chunksCollection.stats().catch(() => null),
+      Course.find({ fileId: { $ne: null } }).select('_id fileId title fileName fileSize contentType').lean(),
+      filesCollection.find({}, { projection: { _id: 1, filename: 1, length: 1, contentType: 1, metadata: 1, uploadDate: 1 } }).toArray(),
+      db.listCollections({}, { nameOnly: true }).toArray()
+    ]);
+    const referenced = new Set(courseRefs.map(course => String(course.fileId)));
+    const courseFiles = gridFiles.filter(file => file.metadata && file.metadata.kind === 'course');
+    const examFiles = gridFiles.filter(file => file.metadata && file.metadata.kind === 'exam-answer');
+    const orphanCandidates = courseFiles.filter(file => !referenced.has(String(file._id)));
+    const largestFiles = [...gridFiles].sort((a, b) => Number(b.length || 0) - Number(a.length || 0)).slice(0, 15).map(file => ({
+      id: String(file._id),
+      filename: file.filename,
+      sizeBytes: Number(file.length || 0),
+      contentType: file.contentType || null,
+      kind: file.metadata && file.metadata.kind || 'unclassified',
+      watermarked: Boolean(file.metadata && file.metadata.watermarked),
+      uploadedAt: file.uploadDate || null
+    }));
+    const collectionStats = await Promise.all(collectionNames.map(async item => {
+      try {
+        const stats = await db.command({ collStats: item.name, scale: 1 });
+        return { name: item.name, count: Number(stats.count || 0), sizeBytes: Number(stats.size || 0), storageSizeBytes: Number(stats.storageSize || 0), indexSizeBytes: Number(stats.totalIndexSize || 0) };
+      } catch (_) { return { name: item.name, unavailable: true }; }
+    }));
+    res.set('Cache-Control', 'no-store');
+    res.json({
+      auditType: 'read-only',
+      generatedAt: new Date().toISOString(),
+      database: { name: databaseStats.db, collections: Number(databaseStats.collections || 0), dataSizeBytes: Number(databaseStats.dataSize || 0), storageSizeBytes: Number(databaseStats.storageSize || 0), indexSizeBytes: Number(databaseStats.indexSize || 0), objects: Number(databaseStats.objects || 0) },
+      gridfs: {
+        filesCount: gridFiles.length,
+        totalFileBytes: gridFiles.reduce((sum, file) => sum + Number(file.length || 0), 0),
+        filesCollection: fileStats ? { count: Number(fileStats.count || 0), sizeBytes: Number(fileStats.size || 0), storageSizeBytes: Number(fileStats.storageSize || 0) } : null,
+        chunksCollection: chunkStats ? { count: Number(chunkStats.count || 0), sizeBytes: Number(chunkStats.size || 0), storageSizeBytes: Number(chunkStats.storageSize || 0) } : null,
+        courseFiles: courseFiles.length,
+        examAnswerFiles: examFiles.length,
+        unclassifiedFiles: gridFiles.length - courseFiles.length - examFiles.length,
+        courseFileReferences: courseRefs.length,
+        orphanCourseFileCandidates: orphanCandidates.map(file => ({ id: String(file._id), filename: file.filename, sizeBytes: Number(file.length || 0), uploadedAt: file.uploadDate || null })),
+        largestFiles
+      },
+      collections: collectionStats,
+      safety: { deletedAnything: false, modifiedAnything: false, orphanCandidatesRequireManualVerification: true }
+    });
+  } catch (err) {
+    console.error('[storage-audit]', err);
+    res.status(500).json({ error: 'Storage audit could not be completed.' });
+  }
+});
+
 router.use(requireAuth, requireApproved);
 
 router.post('/init', async (req, res) => {
