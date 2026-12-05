@@ -89,6 +89,36 @@ router.get('/trainers', requireAuth, requireRole('manager'), async (req, res) =>
   res.json(trainers);
 });
 
+// Manager views a trainer's lesson uploads without exposing storage identifiers.
+router.get('/trainers/:userId/files', requireAuth, requireRole('manager'), async (req, res) => {
+  try {
+    const trainer = await User.findOne({ _id: req.params.userId, role: 'trainer' }).select('_id');
+    if (!trainer) return res.status(404).json({ error: 'Trainer not found.' });
+    const Course = require('../models/Course');
+    const files = await Course.find({
+      $or: [{ trainerId: trainer._id }, { uploadedBy: trainer._id }]
+    }).select('title description level instrument fileName fileSize contentType fileType createdAt').sort({ createdAt: -1 });
+    res.json(files);
+  } catch (err) {
+    console.error('[trainers:files]', err);
+    res.status(500).json({ error: 'Could not load this trainer\'s uploaded files.' });
+  }
+});
+
+// Removing a trainer account must never remove their course records or GridFS assets.
+router.delete('/trainers/:userId', requireAuth, requireRole('manager'), async (req, res) => {
+  try {
+    const trainer = await User.findOne({ _id: req.params.userId, role: 'trainer' });
+    if (!trainer) return res.status(404).json({ error: 'Trainer not found.' });
+    const name = trainer.name;
+    await trainer.deleteOne();
+    res.json({ message: name + ' has been removed. Their uploaded files and lesson records have been retained.' });
+  } catch (err) {
+    console.error('[trainers:delete]', err);
+    res.status(500).json({ error: 'Could not delete trainer profile.' });
+  }
+});
+
 router.post('/trainer-activate', limitRegistration, async (req, res) => {
   try {
     const token = String(req.body.token || '');
