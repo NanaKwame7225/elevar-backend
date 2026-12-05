@@ -4,13 +4,19 @@ const jwt = require('jsonwebtoken');
 const User = require('../models/User');
 const { requireAuth, requireRole, JWT_SECRET } = require('../middleware/auth');
 const { sendSMS, templates } = require('../utils/sms');
+const { createRateLimiter } = require('../middleware/rateLimit');
+
+const limitRegistration = createRateLimiter({ windowMs: 60 * 60 * 1000, max: 8, message: 'Too many registration attempts. Please try again later.' });
+const limitLogin = createRateLimiter({ windowMs: 15 * 60 * 1000, max: 12, message: 'Too many sign-in attempts. Please wait 15 minutes and try again.' });
+const limitForgotPassword = createRateLimiter({ windowMs: 60 * 60 * 1000, max: 3, message: 'Too many password reset requests. Please try again later.' });
+const limitResetPassword = createRateLimiter({ windowMs: 15 * 60 * 1000, max: 12, message: 'Too many reset-code attempts. Please request a new code later.' });
 
 const router = express.Router();
 
 // Anyone can register as a student. A 'manager' role can also be requested,
 // but per academy policy every new account (student or manager) starts
 // 'pending' until an existing approved manager approves it.
-router.post('/register', async (req, res) => {
+router.post('/register', limitRegistration, async (req, res) => {
   try {
     const { name, email, phone, password, role, instrument, level } = req.body;
     if (!name || !email || !phone || !password) {
@@ -23,11 +29,6 @@ router.post('/register', async (req, res) => {
     const hashed = await bcrypt.hash(password, 10);
     const requestedRole = role === 'manager' ? 'manager' : 'student';
 
-    // The very first manager ever created is auto-approved (bootstrap case),
-    // otherwise every account needs approval from an existing manager.
-    const managerCount = await User.countDocuments({ role: 'manager', status: 'approved' });
-    const isBootstrapManager = requestedRole === 'manager' && managerCount === 0;
-
     const user = await User.create({
       name,
       email: email.toLowerCase(),
@@ -38,16 +39,14 @@ router.post('/register', async (req, res) => {
       // at approval. Stored up front so the manager sees the student's own choice.
       level: requestedRole === 'student' ? (level || null) : null,
       instrument: requestedRole === 'student' ? (instrument || null) : null,
-      status: isBootstrapManager ? 'approved' : 'pending'
+      status: 'pending'
     });
 
-    if (!isBootstrapManager) {
-      sendSMS(phone, templates.registrationReceived(name)).catch(() => {});
-    }
+    sendSMS(phone, templates.registrationReceived(name)).catch(() => {});
 
     res.status(201).json({
-      message: isBootstrapManager
-        ? 'Manager account created and auto-approved (first manager on this academy).'
+      message: requestedRole === 'manager'
+        ? 'Manager access request received. An existing approved manager must approve it before access is granted.'
         : 'Registration received. An academy manager will review and approve your account.',
       status: user.status
     });
@@ -56,7 +55,7 @@ router.post('/register', async (req, res) => {
   }
 });
 
-router.post('/login', async (req, res) => {
+router.post('/login', limitLogin, async (req, res) => {
   try {
     const { email, password } = req.body;
     const user = await User.findOne({ email: (email || '').toLowerCase() });
@@ -86,7 +85,7 @@ router.post('/login', async (req, res) => {
 });
 
 
-router.post('/forgot-password', async (req, res) => {
+router.post('/forgot-password', limitForgotPassword, async (req, res) => {
   try {
     const email = String(req.body.email || '').trim().toLowerCase();
     const user = email ? await User.findOne({ email }) : null;
@@ -104,7 +103,7 @@ router.post('/forgot-password', async (req, res) => {
   }
 });
 
-router.post('/reset-password', async (req, res) => {
+router.post('/reset-password', limitResetPassword, async (req, res) => {
   try {
     const email = String(req.body.email || '').trim().toLowerCase();
     const code = String(req.body.code || '').trim();
