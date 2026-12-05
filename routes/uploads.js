@@ -178,8 +178,10 @@ async function applyCourseWatermark(course, uploadedBy) {
 // One-time backfill for all existing GridFS-backed course assets. Safe to rerun:
 // already-watermarked files are detected from their GridFS metadata.
 async function migrateExistingCourseWatermarks() {
+  console.log('[watermark:migration:start] Checking existing course files');
   const courses = await Course.find({ fileId: { $ne: null } }).sort({ createdAt: 1 });
   const summary = { scanned: courses.length, watermarkedVideos: 0, watermarkedPdfs: 0, alreadyWatermarked: 0, skipped: 0, failed: 0 };
+  console.log('[watermark:migration:scan-complete]', JSON.stringify({ scanned: courses.length }));
   for (const course of courses) {
     try {
       const result = await applyCourseWatermark(course, course.uploadedBy || 'system-migration');
