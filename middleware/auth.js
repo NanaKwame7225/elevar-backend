@@ -12,6 +12,7 @@ async function requireAuth(req, res, next) {
     const decoded = jwt.verify(token, JWT_SECRET);
     const user = await User.findById(decoded.id);
     if (!user) return res.status(401).json({ error: 'User not found' });
+    if (user.status !== 'approved') return res.status(403).json({ error: 'This account is not approved for access' });
 
     req.user = user;
     next();

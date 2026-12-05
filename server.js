@@ -12,7 +12,24 @@ const { uploadsRouter } = require('./routes/uploads');
 const smsRoutes = require('./routes/sms');
 
 const app = express();
-app.use(cors());
+app.disable('x-powered-by');
+app.set('trust proxy', 1);
+const allowedOrigins = new Set((process.env.CORS_ORIGINS || 'https://nanakwame7225.github.io').split(',').map(origin => origin.trim()).filter(Boolean));
+if (process.env.NODE_ENV !== 'production') {
+  allowedOrigins.add('http://localhost:5500');
+  allowedOrigins.add('http://127.0.0.1:5500');
+}
+app.use(cors({ origin(origin, callback) {
+  if (!origin || allowedOrigins.has(origin)) return callback(null, true);
+  return callback(null, false);
+} }));
+app.use((req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+  next();
+});
 app.use(express.json({ limit: '10mb' }));
 
 app.get('/', (req, res) => {
