@@ -8,7 +8,7 @@ const authRoutes = require('./routes/auth');
 const courseRoutes = require('./routes/courses');
 const examRoutes = require('./routes/exams');
 const settingsRoutes = require('./routes/settings');
-const { uploadsRouter } = require('./routes/uploads');
+const { uploadsRouter, migrateExistingCourseWatermarks } = require('./routes/uploads');
 const smsRoutes = require('./routes/sms');
 
 const app = express();
@@ -55,7 +55,7 @@ mongoose.connect(MONGO_URI)
   .then(() => {
     console.log('MongoDB connected');
     initGridFS();
-    app.listen(PORT, () => console.log(`Elevar Music Academy API running on port ${PORT}`));
+    app.listen(PORT, () => console.log(`Elevar Music Academy API running on port ${PORT}`));\n    // Automatically backfill existing GridFS-backed lesson videos and PDFs after startup.\n    setImmediate(() => migrateExistingCourseWatermarks().catch(err => console.error('[watermark:migration:fatal]', err)));
   })
   .catch(err => {
     console.error('MongoDB connection error:', err);
