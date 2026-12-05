@@ -1,5 +1,6 @@
 const express = require('express');
 const bcrypt = require('bcryptjs');
+const crypto = require('crypto');
 const jwt = require('jsonwebtoken');
 const User = require('../models/User');
 const { requireAuth, requireRole, JWT_SECRET } = require('../middleware/auth');
@@ -27,7 +28,7 @@ router.post('/register', limitRegistration, async (req, res) => {
     if (existing) return res.status(409).json({ error: 'An account with this email already exists' });
 
     const hashed = await bcrypt.hash(password, 10);
-    const requestedRole = role === 'manager' ? 'manager' : 'student';
+    const requestedRole = 'student';
 
     const user = await User.create({
       name,
@@ -53,6 +54,68 @@ router.post('/register', limitRegistration, async (req, res) => {
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
+});
+
+
+/* Manager-created trainer profiles and one-time activation links. */
+router.post('/trainers', requireAuth, requireRole('manager'), async (req, res) => {
+  try {
+    const name = String(req.body.name || '').trim();
+    const email = String(req.body.email || '').trim().toLowerCase();
+    const phone = String(req.body.phone || '').trim();
+    const instrument = String(req.body.instrument || '').trim();
+    const bio = String(req.body.bio || '').trim().slice(0, 1200);
+    if (!name || !email || !phone || !instrument) return res.status(400).json({ error: 'Name, email, phone and instrument are required.' });
+    if (await User.findOne({ email })) return res.status(409).json({ error: 'An account with this email already exists.' });
+    const rawToken = crypto.randomBytes(32).toString('hex');
+    const tokenHash = crypto.createHash('sha256').update(rawToken).digest('hex');
+    const temporaryPassword = crypto.randomBytes(24).toString('base64url');
+    const trainer = await User.create({
+      name, email, phone, instrument, role: 'trainer', status: 'pending', trainerBio: bio,
+      password: await bcrypt.hash(temporaryPassword, 12),
+      trainerInviteTokenHash: tokenHash, trainerInviteExpiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000)
+    });
+    const base = String(process.env.FRONTEND_URL || 'https://nanakwame7225.github.io/elevar-music-academy').replace(/\/$/, '');
+    const inviteUrl = base + '/trainer.html?token=' + rawToken;
+    res.status(201).json({ message: 'Trainer profile created. Share this one-time activation link privately.', trainer: { id: trainer._id, name, email, phone, instrument, status: trainer.status }, inviteUrl, expiresAt: trainer.trainerInviteExpiresAt });
+  } catch (err) { console.error('[trainers:create]', err); res.status(500).json({ error: 'Could not create trainer profile.' }); }
+});
+
+router.get('/trainers', requireAuth, requireRole('manager'), async (req, res) => {
+  const trainers = await User.find({ role: 'trainer' }).select('-password -trainerInviteTokenHash').sort({ createdAt: -1 });
+  res.json(trainers);
+});
+
+router.post('/trainer-activate', limitRegistration, async (req, res) => {
+  try {
+    const token = String(req.body.token || '');
+    const password = String(req.body.password || '');
+    if (password.length < 8) return res.status(400).json({ error: 'Choose a password of at least 8 characters.' });
+    const hash = crypto.createHash('sha256').update(token).digest('hex');
+    const trainer = await User.findOne({ role: 'trainer', trainerInviteTokenHash: hash, trainerInviteExpiresAt: { $gt: new Date() } });
+    if (!trainer) return res.status(400).json({ error: 'This activation link is invalid or expired. Ask the manager for a new link.' });
+    trainer.password = await bcrypt.hash(password, 12);
+    trainer.status = 'approved';
+    trainer.trainerInviteTokenHash = null;
+    trainer.trainerInviteExpiresAt = null;
+    trainer.approvedAt = new Date();
+    await trainer.save();
+    res.json({ message: 'Trainer profile activated. You can now sign in.' });
+  } catch (err) { res.status(500).json({ error: 'Could not activate trainer profile.' }); }
+});
+
+router.post('/trainers/:userId/resend-invite', requireAuth, requireRole('manager'), async (req, res) => {
+  try {
+    const trainer = await User.findOne({ _id: req.params.userId, role: 'trainer' });
+    if (!trainer) return res.status(404).json({ error: 'Trainer not found.' });
+    const rawToken = crypto.randomBytes(32).toString('hex');
+    trainer.trainerInviteTokenHash = crypto.createHash('sha256').update(rawToken).digest('hex');
+    trainer.trainerInviteExpiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
+    trainer.status = 'pending';
+    await trainer.save();
+    const base = String(process.env.FRONTEND_URL || 'https://nanakwame7225.github.io/elevar-music-academy').replace(/\/$/, '');
+    res.json({ inviteUrl: base + '/trainer.html?token=' + rawToken, expiresAt: trainer.trainerInviteExpiresAt });
+  } catch (err) { res.status(500).json({ error: 'Could not issue a new activation link.' }); }
 });
 
 router.post('/login', limitLogin, async (req, res) => {
