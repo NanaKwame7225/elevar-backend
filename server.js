@@ -62,16 +62,24 @@ mongoose.connect(MONGO_URI)
     console.log('MongoDB connected');
     initGridFS();
     app.listen(PORT, () => console.log(`Elevar Music Academy API running on port ${PORT}`));
-    // Automatically backfill existing GridFS-backed lesson videos and PDFs after startup.
-    console.log('[watermark:migration:scheduled] Existing lesson-file backfill queued');
-    setImmediate(async () => {
-      try {
-        const summary = await migrateExistingCourseWatermarks();
-        console.log('[watermark:migration:server-result]', JSON.stringify(summary));
-      } catch (err) {
-        console.error('[watermark:migration:fatal]', err && err.stack ? err.stack : err);
-      }
-    });
+    // Existing-file watermark backfill is intentionally opt-in.
+    // Render restarts/redeploys can interrupt long video conversions; starting
+    // the full scan on every boot repeatedly reprocesses the same files.
+    // Enable RUN_WATERMARK_MIGRATION=true only after database storage capacity
+    // is sufficient and a controlled backfill window has been arranged.
+    if (String(process.env.RUN_WATERMARK_MIGRATION || '').toLowerCase() === 'true') {
+      console.log('[watermark:migration:scheduled] Opt-in lesson-file backfill queued');
+      setImmediate(async () => {
+        try {
+          const summary = await migrateExistingCourseWatermarks();
+          console.log('[watermark:migration:server-result]', JSON.stringify(summary));
+        } catch (err) {
+          console.error('[watermark:migration:fatal]', err && err.stack ? err.stack : err);
+        }
+      });
+    } else {
+      console.log('[watermark:migration:disabled] Existing-file backfill is paused; new uploads remain watermarked.');
+    }
   })
   .catch(err => {
     console.error('MongoDB connection error:', err);
