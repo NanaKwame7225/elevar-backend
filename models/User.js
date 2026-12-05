@@ -5,7 +5,7 @@ const userSchema = new mongoose.Schema({
   email: { type: String, required: true, unique: true, lowercase: true, trim: true },
   phone: { type: String, required: true }, // for SMS via Mnotify, e.g. 0557366229
   password: { type: String, required: true },
-  role: { type: String, enum: ['student', 'manager'], default: 'student' },
+  role: { type: String, enum: ['student', 'manager', 'trainer'], default: 'student' },
 
   // Approval workflow: students (and manager-created accounts) start pending
   // until an approved manager assigns level + instrument.
@@ -17,6 +17,9 @@ const userSchema = new mongoose.Schema({
   approvedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
   approvedAt: { type: Date, default: null },
 
+  trainerInviteTokenHash: { type: String, default: null },
+  trainerInviteExpiresAt: { type: Date, default: null },
+  trainerBio: { type: String, default: '' },
   passwordResetCodeHash: { type: String, default: null },
   passwordResetExpiresAt: { type: Date, default: null },
   createdAt: { type: Date, default: Date.now }
