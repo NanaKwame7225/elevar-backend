@@ -57,7 +57,15 @@ mongoose.connect(MONGO_URI)
     initGridFS();
     app.listen(PORT, () => console.log(`Elevar Music Academy API running on port ${PORT}`));
     // Automatically backfill existing GridFS-backed lesson videos and PDFs after startup.
-    setImmediate(() => migrateExistingCourseWatermarks().catch(err => console.error('[watermark:migration:fatal]', err)));
+    console.log('[watermark:migration:scheduled] Existing lesson-file backfill queued');
+    setImmediate(async () => {
+      try {
+        const summary = await migrateExistingCourseWatermarks();
+        console.log('[watermark:migration:server-result]', JSON.stringify(summary));
+      } catch (err) {
+        console.error('[watermark:migration:fatal]', err && err.stack ? err.stack : err);
+      }
+    });
   })
   .catch(err => {
     console.error('MongoDB connection error:', err);
