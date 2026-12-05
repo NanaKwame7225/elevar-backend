@@ -77,6 +77,7 @@ router.post('/trainers', requireAuth, requireRole('manager'), async (req, res) =
     });
     const base = String(process.env.FRONTEND_URL || 'https://nanakwame7225.github.io/elevar-music-academy').replace(/\/$/, '');
     const inviteUrl = base + '/trainer.html?token=' + rawToken;
+    sendSMS(phone, 'Elevar Music Academy: Your trainer profile for ' + instrument + ' is ready. Activate it using this private link (valid 7 days): ' + inviteUrl).catch(err => console.error('[trainers:invite-sms]', err.message));
     res.status(201).json({ message: 'Trainer profile created. Share this one-time activation link privately.', trainer: { id: trainer._id, name, email, phone, instrument, status: trainer.status }, inviteUrl, expiresAt: trainer.trainerInviteExpiresAt });
   } catch (err) { console.error('[trainers:create]', err); res.status(500).json({ error: 'Could not create trainer profile.' }); }
 });
@@ -114,7 +115,9 @@ router.post('/trainers/:userId/resend-invite', requireAuth, requireRole('manager
     trainer.status = 'pending';
     await trainer.save();
     const base = String(process.env.FRONTEND_URL || 'https://nanakwame7225.github.io/elevar-music-academy').replace(/\/$/, '');
-    res.json({ inviteUrl: base + '/trainer.html?token=' + rawToken, expiresAt: trainer.trainerInviteExpiresAt });
+    const inviteUrl = base + '/trainer.html?token=' + rawToken;
+    sendSMS(trainer.phone, 'Elevar Music Academy: Your trainer activation link has been renewed. Activate within 7 days: ' + inviteUrl).catch(err => console.error('[trainers:resend-sms]', err.message));
+    res.json({ inviteUrl, expiresAt: trainer.trainerInviteExpiresAt });
   } catch (err) { res.status(500).json({ error: 'Could not issue a new activation link.' }); }
 });
 
