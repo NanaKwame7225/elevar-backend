@@ -52,7 +52,7 @@ router.get('/:id/view-url', requireAuth, requireApproved, async (req, res) => {
 router.get('/:id/view', async (req, res) => {
   try {
     const claims = jwt.verify(String(req.query.token || ''), require('../middleware/auth').JWT_SECRET);
-    if (claims.purpose !== 'course-view' || claims.courseId !== String(req.params.id)) return res.status(403).json({ error: 'Invalid lesson viewing permission' });
+    if (claims.purpose !== 'course-view' || !claims.userId || claims.courseId !== String(req.params.id)) return res.status(403).json({ error: 'Invalid lesson viewing permission' });
     const course = await Course.findById(req.params.id);
     if (!course || !course.fileId || String(course.level) === '' ) return res.status(404).json({ error: 'Lesson file not found' });
     if (String(course._id) !== claims.courseId) return res.status(403).json({ error: 'Lesson permission mismatch' });
@@ -61,7 +61,8 @@ router.get('/:id/view', async (req, res) => {
     if (!file) return res.status(404).json({ error: 'Stored lesson file not found' });
     const size = Number(file.length || 0);
     const type = course.contentType || course.fileType || file.contentType || 'application/octet-stream';
-    const safeName = String(course.fileName || 'lesson').replace(/[\\\\/\\r\\n"]/g, '_');
+    if (!/^(application\\/pdf|video\\/[a-z0-9.+-]+|audio\\/[a-z0-9.+-]+|image\\/(png|jpeg|gif|webp))$/i.test(type)) return res.status(415).json({ error: 'This file format is not supported for secure in-browser viewing. Ask the manager to upload a PDF or supported media format.' });
+    const safeName = String(course.fileName || 'lesson').replaceAll('/', '_').replaceAll('\\\\', '_').replaceAll('\\r', '_').replaceAll('\\n', '_').replaceAll('"', '_');
     res.set({ 'Content-Type': type, 'Content-Disposition': "inline; filename*=UTF-8''" + encodeURIComponent(safeName), 'Accept-Ranges': 'bytes', 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff' });
     let start = 0, end = Math.max(0, size - 1), status = 200;
     const range = req.headers.range;
