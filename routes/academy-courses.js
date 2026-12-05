@@ -15,6 +15,19 @@ const schema = new mongoose.Schema({
 schema.index({ title: 1 }, { unique: true });
 const AcademyCourse = mongoose.models.AcademyCourse || mongoose.model('AcademyCourse', schema);
 
+// Public enrollment list: the student registration form can load manager-created courses before sign-in.
+router.get('/enrollment-options', async (req,res) => {
+  try {
+    res.set('Cache-Control', 'no-store');
+    const courses = await AcademyCourse.find({ status: { $in: ['upcoming','open','active'] } })
+      .select('title status startDate duration')
+      .sort({ title: 1 });
+    res.json(courses);
+  } catch(err) {
+    res.status(500).json({ error: 'Could not load enrollment courses.' });
+  }
+});
+
 router.get('/', requireAuth, requireApproved, async (req,res) => {
   try {
     // Approved students may read the public-facing course announcements; only managers seed or edit the catalogue.
