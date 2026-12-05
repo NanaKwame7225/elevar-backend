@@ -15,9 +15,12 @@ const schema = new mongoose.Schema({
 schema.index({ title: 1 }, { unique: true });
 const AcademyCourse = mongoose.models.AcademyCourse || mongoose.model('AcademyCourse', schema);
 
-router.get('/', requireAuth, requireApproved, requireRole('manager'), async (req,res) => {
+router.get('/', requireAuth, requireApproved, async (req,res) => {
   try {
-    await AcademyCourse.updateOne({ title: 'Sound Engineering' }, { $setOnInsert: { title: 'Sound Engineering', description: 'An upcoming programme covering audio recording, mixing, live sound, studio workflows and sound production fundamentals.', status: 'upcoming', duration: '', startDate: null, createdBy: req.user._id } }, { upsert: true });
+    // Approved students may read the public-facing course announcements; only managers seed or edit the catalogue.
+    if (req.user.role === 'manager') {
+      await AcademyCourse.updateOne({ title: 'Sound Engineering' }, { $setOnInsert: { title: 'Sound Engineering', description: 'An upcoming programme covering audio recording, mixing, live sound, studio workflows and sound production fundamentals.', status: 'upcoming', duration: '', startDate: null, createdBy: req.user._id } }, { upsert: true });
+    }
     res.json(await AcademyCourse.find().sort({ createdAt: -1 }));
   }
   catch(err) { res.status(500).json({error:'Could not load academy courses.'}); }
