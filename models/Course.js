@@ -14,6 +14,9 @@ const courseSchema = new mongoose.Schema({
   fileType: { type: String, default: '' },
   fileSize: { type: Number, default: 0 },
 
+  // Students explicitly authorized by a manager to download this material.
+  downloadAccess: [{ type: mongoose.Schema.Types.ObjectId, ref: 'User' }],
+
   uploadedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
   createdAt: { type: Date, default: Date.now }
 });
