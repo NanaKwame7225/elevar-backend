@@ -37,6 +37,7 @@ router.get('/', requireAuth, requireApproved, async (req, res) => {
         fileType: course.fileType,
         contentType: course.contentType,
         fileSize: course.fileSize,
+        downloadAllowed: Array.isArray(course.downloadAccess) && course.downloadAccess.some(id => String(id) === String(req.user._id)),
         createdAt: course.createdAt
       })));
     }
@@ -116,18 +117,66 @@ router.get('/:id/view', async (req, res) => {
   }
 });
 
-// Downloads are manager-only. This also blocks students who call the endpoint directly.
-router.get('/:id/download-url', requireAuth, requireApproved, requireRole('manager'), courseDownloadUrl);
+// Managers can grant or revoke downloads for an individual approved student.
+router.post('/:id/download-access/:studentId', requireAuth, requireApproved, requireRole('manager'), async (req, res) => {
+  try {
+    const [course, student] = await Promise.all([
+      Course.findById(req.params.id),
+      User.findById(req.params.studentId).select('role status level instrument name')
+    ]);
+    if (!course) return res.status(404).json({ error: 'Course not found' });
+    if (!student || student.role !== 'student' || student.status !== 'approved') return res.status(404).json({ error: 'Approved student not found' });
+    if (course.level !== student.level || course.instrument !== student.instrument) return res.status(400).json({ error: 'Student must be assigned to this course level and instrument before download access can be granted.' });
+    if (!course.fileId) return res.status(400).json({ error: 'This material is not available for secure download.' });
+    if (!Array.isArray(course.downloadAccess)) course.downloadAccess = [];
+    if (!course.downloadAccess.some(id => String(id) === String(student._id))) course.downloadAccess.push(student._id);
+    await course.save();
+    res.json({ message: 'Download access granted.', studentId: String(student._id), granted: true });
+  } catch (err) {
+    console.error('[courses:grant-download]', err);
+    res.status(500).json({ error: 'Could not grant download access.' });
+  }
+});
+
+router.delete('/:id/download-access/:studentId', requireAuth, requireApproved, requireRole('manager'), async (req, res) => {
+  try {
+    const course = await Course.findById(req.params.id);
+    if (!course) return res.status(404).json({ error: 'Course not found' });
+    course.downloadAccess = (course.downloadAccess || []).filter(id => String(id) !== String(req.params.studentId));
+    await course.save();
+    res.json({ message: 'Download access revoked.', studentId: req.params.studentId, granted: false });
+  } catch (err) {
+    console.error('[courses:revoke-download]', err);
+    res.status(500).json({ error: 'Could not revoke download access.' });
+  }
+});
+
+// A student can download only when a manager has explicitly granted access to this exact course.
+router.get('/:id/download-url', requireAuth, requireApproved, async (req, res) => {
+  try {
+    const course = await Course.findById(req.params.id);
+    if (!course) return res.status(404).json({ error: 'Course not found' });
+    if (req.user.role !== 'manager') {
+      const assigned = course.level === req.user.level && course.instrument === req.user.instrument;
+      const granted = (course.downloadAccess || []).some(id => String(id) === String(req.user._id));
+      if (req.user.role !== 'student' || !assigned || !granted) return res.status(403).json({ error: 'A manager has not granted download access to this material.' });
+    }
+    return courseDownloadUrl(req, res);
+  } catch (err) {
+    res.status(500).json({ error: 'Could not prepare download.' });
+  }
+});
 
 // --- Download a course file (student must match level+instrument; manager can always) ---
-router.get('/:id/download', requireAuth, requireApproved, requireRole('manager'), async (req, res) => {
+router.get('/:id/download', requireAuth, requireApproved, async (req, res) => {
   try {
     const course = await Course.findById(req.params.id);
     if (!course) return res.status(404).json({ error: 'Course not found' });
 
-    if (req.user.role === 'student' &&
-        (course.level !== req.user.level || course.instrument !== req.user.instrument)) {
-      return res.status(403).json({ error: 'This content is not assigned to your level/instrument' });
+    if (req.user.role !== 'manager') {
+      const assigned = course.level === req.user.level && course.instrument === req.user.instrument;
+      const granted = (course.downloadAccess || []).some(id => String(id) === String(req.user._id));
+      if (req.user.role !== 'student' || !assigned || !granted) return res.status(403).json({ error: 'A manager has not granted download access to this material.' });
     }
 
     if (!course.fileId) return res.status(404).json({ error: 'This file is not available in academy storage.' });
