@@ -143,10 +143,19 @@ async function watermarkPdf(originalFileId, originalName, uploadedBy) {
   }
 }
 
+function isVideoFile(name, contentType) {
+  const type = String(contentType || '').toLowerCase();
+  const filename = String(name || '').toLowerCase();
+  return type.startsWith('video/') || /\.(mp4|mov|m4v|webm|mkv|avi)$/.test(filename);
+}
+function isPdfFile(name, contentType) {
+  return String(contentType || '').toLowerCase() === 'application/pdf' || String(name || '').toLowerCase().endsWith('.pdf');
+}
+
 function courseFileKind(course) {
   const type = String(course.contentType || course.fileType || '').toLowerCase();
   const name = String(course.fileName || '').toLowerCase();
-  if (type.startsWith('video/') || /\\.(mp4|mov|m4v|webm|mkv|avi)$/.test(name)) return 'video';
+  if (isVideoFile(course.fileName, type)) return 'video';
   if (type === 'application/pdf' || name.endsWith('.pdf')) return 'pdf';
   return 'unsupported';
 }
@@ -219,8 +228,8 @@ router.post('/init', async (req, res) => {
       return res.status(400).json({ error: 'Invalid file name or size. Configured maximum is ' + Math.floor(MAX_UPLOAD_BYTES / 1024 ** 3) + ' GB.' });
     }
     if (kind === 'course' && (!title || !level || !instrument)) return res.status(400).json({ error: 'Title, level and instrument are required' });
-    if (kind === 'course' && String(contentType || '').toLowerCase().startsWith('video/') && size > MAX_WATERMARK_VIDEO_BYTES) return res.status(413).json({ error: 'Videos must be 2 GB or smaller for automatic permanent watermarking. Please compress the video and upload again.' });
-    if (kind === 'course' && (String(contentType || '').toLowerCase() === 'application/pdf' || String(fileName).toLowerCase().endsWith('.pdf')) && size > MAX_WATERMARK_DOCUMENT_BYTES) return res.status(413).json({ error: 'PDF documents must be 250 MB or smaller for automatic permanent watermarking.' });
+    if (kind === 'course' && isVideoFile(fileName, contentType) && size > MAX_WATERMARK_VIDEO_BYTES) return res.status(413).json({ error: 'Videos must be 2 GB or smaller for automatic permanent watermarking. Please compress the video and upload again.' });
+    if (kind === 'course' && isPdfFile(fileName, contentType) && size > MAX_WATERMARK_DOCUMENT_BYTES) return res.status(413).json({ error: 'PDF documents must be 250 MB or smaller for automatic permanent watermarking.' });
 
     const id = crypto.randomUUID();
     const filename = safeName(fileName);
@@ -299,8 +308,9 @@ router.post('/complete', async (req, res) => {
 
     const originalUploadedFileId = s.fileId;
     const uploadMime = String(s.contentType || '').toLowerCase();
-    const isPdf = uploadMime === 'application/pdf' || String(s.fileName || '').toLowerCase().endsWith('.pdf');
-    if (uploadMime.startsWith('video/')) {
+    const isPdf = isPdfFile(s.fileName, uploadMime);
+    const isVideo = isVideoFile(s.fileName, uploadMime);
+    if (isVideo) {
       const processed = await watermarkVideo(s.fileId, s.fileName, req.user._id);
       s.fileId = processed.fileId;
       s.fileName = processed.fileName;
@@ -320,7 +330,7 @@ router.post('/complete', async (req, res) => {
       fileSize: s.fileSize, contentType: s.contentType, fileType: s.contentType,
       uploadedBy: req.user._id
     });
-    if (uploadMime.startsWith('video/') || isPdf) {
+    if (isVideo || isPdf) {
       await getGridFSBucket().delete(originalUploadedFileId).catch(err => console.error('[uploads:original-cleanup]', err.message));
     }
     try {
