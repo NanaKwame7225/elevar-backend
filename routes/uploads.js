@@ -18,6 +18,7 @@ const { spawn } = require('child_process');
 const { pipeline } = require('stream/promises');
 const ffmpegPath = require('ffmpeg-static');
 const sharp = require('sharp');
+const { PDFDocument, StandardFonts, rgb, degrees } = require('pdf-lib');
 
 const MAX_UPLOAD_BYTES = Number(process.env.MAX_UPLOAD_BYTES || 50 * 1024 ** 3);
 const CHUNK_BYTES = 8 * 1024 * 1024;
@@ -44,6 +45,8 @@ function mime(v) {
 
 
 const MAX_WATERMARK_VIDEO_BYTES = Number(process.env.MAX_WATERMARK_VIDEO_BYTES || 2 * 1024 ** 3);
+const WATERMARK_TEXT = 'Lesson by Mr. Agya Yaw Asomani';
+const MAX_WATERMARK_DOCUMENT_BYTES = Number(process.env.MAX_WATERMARK_DOCUMENT_BYTES || 250 * 1024 ** 2);
 
 // Permanently burns the academy watermark into the video pixels before the
 // course record is created. The original upload is never exposed as a course.
@@ -80,7 +83,6 @@ async function watermarkVideo(originalFileId, originalName, uploadedBy) {
     });
     newFileId = upload.id;
     await pipeline(fs.createReadStream(outputPath), upload);
-    await bucket.delete(originalFileId);
     return { fileId: newFileId, fileName: filename, fileSize: outputStat.size, contentType: 'video/mp4' };
   } catch (err) {
     if (newFileId) await bucket.delete(newFileId).catch(() => {});
@@ -90,7 +92,110 @@ async function watermarkVideo(originalFileId, originalName, uploadedBy) {
   }
 }
 
-const router = express.Router();
+
+async function watermarkPdf(originalFileId, originalName, uploadedBy) {
+  const bucket = getGridFSBucket();
+  const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'elevar-pdfmark-'));
+  const inputPath = path.join(dir, 'source.pdf');
+  const outputPath = path.join(dir, 'watermarked.pdf');
+  let newFileId = null;
+  try {
+    await pipeline(bucket.openDownloadStream(originalFileId), fs.createWriteStream(inputPath));
+    const source = await fs.promises.readFile(inputPath);
+    const pdf = await PDFDocument.load(source, { ignoreEncryption: false });
+    const font = await pdf.embedFont(StandardFonts.HelveticaBold);
+    for (const page of pdf.getPages()) {
+      const { width, height } = page.getSize();
+      const fontSize = Math.max(10, Math.min(18, width / 38));
+      page.drawText(WATERMARK_TEXT, {
+        x: Math.max(12, width * 0.035),
+        y: Math.max(12, height * 0.035),
+        size: fontSize,
+        font,
+        color: rgb(0.35, 0.35, 0.35),
+        opacity: 0.72
+      });
+      page.drawText(WATERMARK_TEXT, {
+        x: width * 0.12,
+        y: height * 0.48,
+        size: Math.max(18, Math.min(42, width / 16)),
+        font,
+        color: rgb(0.55, 0.55, 0.55),
+        opacity: 0.14,
+        rotate: degrees(-28)
+      });
+    }
+    const bytes = await pdf.save();
+    await fs.promises.writeFile(outputPath, bytes);
+    const filename = path.parse(String(originalName || 'document.pdf')).name.replace(/[^a-zA-Z0-9._-]/g, '_') + '-watermarked.pdf';
+    const upload = bucket.openUploadStream(filename, {
+      contentType: 'application/pdf',
+      metadata: { uploadedBy: String(uploadedBy), kind: 'course', watermarked: true, watermarkText: WATERMARK_TEXT, watermarkType: 'burned-in-pdf' }
+    });
+    newFileId = upload.id;
+    await pipeline(fs.createReadStream(outputPath), upload);
+    return { fileId: newFileId, fileName: filename, fileSize: bytes.length, contentType: 'application/pdf' };
+  } catch (err) {
+    if (newFileId) await bucket.delete(newFileId).catch(() => {});
+    throw err;
+  } finally {
+    await fs.promises.rm(dir, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
+function courseFileKind(course) {
+  const type = String(course.contentType || course.fileType || '').toLowerCase();
+  const name = String(course.fileName || '').toLowerCase();
+  if (type.startsWith('video/') || /\\.(mp4|mov|m4v|webm|mkv|avi)$/.test(name)) return 'video';
+  if (type === 'application/pdf' || name.endsWith('.pdf')) return 'pdf';
+  return 'unsupported';
+}
+
+async function applyCourseWatermark(course, uploadedBy) {
+  if (!course.fileId) return { skipped: 'not-stored-in-gridfs' };
+  const bucket = getGridFSBucket();
+  const stored = await bucket.find({ _id: course.fileId }).next();
+  if (!stored) return { skipped: 'stored-file-missing' };
+  if (stored.metadata && stored.metadata.watermarked === true) return { skipped: 'already-watermarked' };
+  const kind = courseFileKind(course);
+  if (kind === 'unsupported') return { skipped: 'unsupported-format' };
+  if (kind === 'video' && Number(stored.length || 0) > MAX_WATERMARK_VIDEO_BYTES) return { skipped: 'video-over-size-limit' };
+  if (kind === 'pdf' && Number(stored.length || 0) > MAX_WATERMARK_DOCUMENT_BYTES) return { skipped: 'document-over-size-limit' };
+  const originalId = course.fileId;
+  const result = kind === 'video'
+    ? await watermarkVideo(originalId, course.fileName, uploadedBy)
+    : await watermarkPdf(originalId, course.fileName, uploadedBy);
+  course.fileId = result.fileId;
+  course.fileName = result.fileName;
+  course.fileSize = result.fileSize;
+  course.contentType = result.contentType;
+  course.fileType = result.contentType;
+  await course.save();
+  await bucket.delete(originalId).catch(err => console.error('[watermark:old-file-cleanup]', err.message));
+  return { processed: kind };
+}
+
+// One-time backfill for all existing GridFS-backed course assets. Safe to rerun:
+// already-watermarked files are detected from their GridFS metadata.
+async function migrateExistingCourseWatermarks() {
+  const courses = await Course.find({ fileId: { $ne: null } }).sort({ createdAt: 1 });
+  const summary = { scanned: courses.length, watermarkedVideos: 0, watermarkedPdfs: 0, alreadyWatermarked: 0, skipped: 0, failed: 0 };
+  for (const course of courses) {
+    try {
+      const result = await applyCourseWatermark(course, course.uploadedBy || 'system-migration');
+      if (result.processed === 'video') summary.watermarkedVideos++;
+      else if (result.processed === 'pdf') summary.watermarkedPdfs++;
+      else if (result.skipped === 'already-watermarked') summary.alreadyWatermarked++;
+      else summary.skipped++;
+    } catch (err) {
+      summary.failed++;
+      console.error('[watermark:migration]', String(course._id), err.message);
+    }
+  }
+  console.log('[watermark:migration:complete]', JSON.stringify(summary));
+  return summary;
+}
+\nconst router = express.Router();
 router.use(requireAuth, requireApproved);
 
 router.post('/init', async (req, res) => {
@@ -109,7 +214,7 @@ router.post('/init', async (req, res) => {
       return res.status(400).json({ error: 'Invalid file name or size. Configured maximum is ' + Math.floor(MAX_UPLOAD_BYTES / 1024 ** 3) + ' GB.' });
     }
     if (kind === 'course' && (!title || !level || !instrument)) return res.status(400).json({ error: 'Title, level and instrument are required' });
-    if (kind === 'course' && String(contentType || '').toLowerCase().startsWith('video/') && size > MAX_WATERMARK_VIDEO_BYTES) return res.status(413).json({ error: 'Videos must be 2 GB or smaller for automatic permanent watermarking. Please compress the video and upload again.' });
+    if (kind === 'course' && String(contentType || '').toLowerCase().startsWith('video/') && size > MAX_WATERMARK_VIDEO_BYTES) return res.status(413).json({ error: 'Videos must be 2 GB or smaller for automatic permanent watermarking. Please compress the video and upload again.' });\n    if (kind === 'course' && (String(contentType || '').toLowerCase() === 'application/pdf' || String(fileName).toLowerCase().endsWith('.pdf')) && size > MAX_WATERMARK_DOCUMENT_BYTES) return res.status(413).json({ error: 'PDF documents must be 250 MB or smaller for automatic permanent watermarking.' });
 
     const id = crypto.randomUUID();
     const filename = safeName(fileName);
@@ -256,4 +361,4 @@ async function deleteStoredFile(fileId) {
   await getGridFSBucket().delete(id);
 }
 
-module.exports = { uploadsRouter: router, courseDownloadUrl, deleteStoredFile, verifyExamAnswerFile };
+module.exports = { uploadsRouter: router, courseDownloadUrl, deleteStoredFile, verifyExamAnswerFile, migrateExistingCourseWatermarks };
