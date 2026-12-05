@@ -1,4 +1,5 @@
 const express = require('express');
+const jwt = require('jsonwebtoken');
 const Course = require('../models/Course');
 const { requireAuth, requireRole, requireApproved } = require('../middleware/auth');
 const { getGridFSBucket } = require('../gridfs');
@@ -29,11 +30,70 @@ router.get('/', requireAuth, requireApproved, async (req, res) => {
   }
 });
 
-// Large object-storage download. Signed URL allows browser streaming and range requests.
-router.get('/:id/download-url', requireAuth, requireApproved, courseDownloadUrl);
+// Student view links are short-lived and scoped to one approved student's assigned course.
+router.get('/:id/view-url', requireAuth, requireApproved, async (req, res) => {
+  try {
+    if (req.user.role !== 'student') return res.status(403).json({ error: 'Student viewing links are only issued to students.' });
+    const course = await Course.findById(req.params.id);
+    if (!course) return res.status(404).json({ error: 'Course not found' });
+    if (course.level !== req.user.level || course.instrument !== req.user.instrument) {
+      return res.status(403).json({ error: 'This material is not assigned to your level/instrument' });
+    }
+    if (!course.fileId) return res.status(415).json({ error: 'This older external file cannot be securely previewed yet. Please ask the manager to re-upload it.' });
+    const token = jwt.sign({ purpose: 'course-view', courseId: String(course._id), userId: String(req.user._id) }, require('../middleware/auth').JWT_SECRET, { expiresIn: '10m' });
+    res.json({ url: '/api/courses/' + course._id + '/view?token=' + encodeURIComponent(token), fileName: course.fileName, contentType: course.contentType || course.fileType || 'application/octet-stream' });
+  } catch (err) {
+    console.error('[courses:view-url]', err);
+    res.status(500).json({ error: 'Could not prepare lesson preview' });
+  }
+});
+
+// Authenticated, short-lived inline stream. Supports HTTP byte ranges for video seeking.
+router.get('/:id/view', async (req, res) => {
+  try {
+    const claims = jwt.verify(String(req.query.token || ''), require('../middleware/auth').JWT_SECRET);
+    if (claims.purpose !== 'course-view' || claims.courseId !== String(req.params.id)) return res.status(403).json({ error: 'Invalid lesson viewing permission' });
+    const course = await Course.findById(req.params.id);
+    if (!course || !course.fileId || String(course.level) === '' ) return res.status(404).json({ error: 'Lesson file not found' });
+    if (String(course._id) !== claims.courseId) return res.status(403).json({ error: 'Lesson permission mismatch' });
+    const bucket = getGridFSBucket();
+    const file = await bucket.find({ _id: course.fileId }).next();
+    if (!file) return res.status(404).json({ error: 'Stored lesson file not found' });
+    const size = Number(file.length || 0);
+    const type = course.contentType || course.fileType || file.contentType || 'application/octet-stream';
+    const safeName = String(course.fileName || 'lesson').replace(/[\\\\/\\r\\n"]/g, '_');
+    res.set({ 'Content-Type': type, 'Content-Disposition': "inline; filename*=UTF-8''" + encodeURIComponent(safeName), 'Accept-Ranges': 'bytes', 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff' });
+    let start = 0, end = Math.max(0, size - 1), status = 200;
+    const range = req.headers.range;
+    if (range) {
+      const match = /^bytes=(\\d*)-(\\d*)$/.exec(range);
+      if (!match || !size) { res.set('Content-Range', 'bytes */' + size); return res.status(416).end(); }
+      if (!match[1] && !match[2]) { res.set('Content-Range', 'bytes */' + size); return res.status(416).end(); }
+      if (!match[1]) { const suffix = Number(match[2]); start = Math.max(0, size - suffix); }
+      else start = Number(match[1]);
+      if (match[1] && match[2]) end = Math.min(Number(match[2]), size - 1);
+      if (start >= size || end < start) { res.set('Content-Range', 'bytes */' + size); return res.status(416).end(); }
+      status = 206;
+      res.set({ 'Content-Range': 'bytes ' + start + '-' + end + '/' + size, 'Content-Length': String(end - start + 1) });
+    } else {
+      res.set('Content-Length', String(size));
+    }
+    res.status(status);
+    const stream = bucket.openDownloadStream(course.fileId, { start, end: end + 1 });
+    stream.on('error', err => { console.error('[courses:view]', err); if (!res.headersSent) res.status(404).end(); else res.destroy(err); });
+    stream.pipe(res);
+  } catch (err) {
+    if (err.name === 'TokenExpiredError' || err.name === 'JsonWebTokenError') return res.status(403).json({ error: 'Lesson viewing link expired. Reopen the lesson.' });
+    console.error('[courses:view]', err);
+    res.status(500).json({ error: 'Could not stream lesson' });
+  }
+});
+
+// Downloads are manager-only. This also blocks students who call the endpoint directly.
+router.get('/:id/download-url', requireAuth, requireApproved, requireRole('manager'), courseDownloadUrl);
 
 // --- Download a course file (student must match level+instrument; manager can always) ---
-router.get('/:id/download', requireAuth, requireApproved, async (req, res) => {
+router.get('/:id/download', requireAuth, requireApproved, requireRole('manager'), async (req, res) => {
   try {
     const course = await Course.findById(req.params.id);
     if (!course) return res.status(404).json({ error: 'Course not found' });
