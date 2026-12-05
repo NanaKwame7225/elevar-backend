@@ -178,8 +178,11 @@ async function applyCourseWatermark(course, uploadedBy) {
   const bucket = getGridFSBucket();
   const stored = await bucket.find({ _id: course.fileId }).next();
   if (!stored) return { skipped: 'stored-file-missing' };
-  if (stored.metadata && stored.metadata.watermarked === true) return { skipped: 'already-watermarked' };
   const kind = courseFileKind(course);
+  const hasWatermark = stored.metadata && stored.metadata.watermarked === true;
+  if (hasWatermark && (stored.metadata.watermarkText === WATERMARK_TEXT || kind !== 'video')) return { skipped: 'already-watermarked' };
+  // Re-process legacy videos whose old personal watermark was permanently burned in.
+  // The new opaque Elevar watermark occupies the same lower-right overlay area.
   if (kind === 'unsupported') return { skipped: 'unsupported-format' };
   if (kind === 'video' && Number(stored.length || 0) > MAX_WATERMARK_VIDEO_BYTES) return { skipped: 'video-over-size-limit' };
   if (kind === 'pdf' && Number(stored.length || 0) > MAX_WATERMARK_DOCUMENT_BYTES) return { skipped: 'document-over-size-limit' };
