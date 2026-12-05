@@ -20,11 +20,14 @@ router.get('/', requireAuth, requireApproved, async (req, res) => {
     if (req.user.role === 'student') {
       filter.level = req.user.level;
       filter.instrument = req.user.instrument;
+    } else if (req.user.role === 'trainer') {
+      filter.instrument = req.user.instrument;
+      filter.uploadedBy = req.user._id;
     } else {
       if (req.query.level) filter.level = req.query.level;
       if (req.query.instrument) filter.instrument = req.query.instrument;
     }
-    const courses = await Course.find(filter).sort({ createdAt: -1 });
+    const courses = await Course.find(filter).populate('uploadedBy', 'name email role').sort({ createdAt: -1 });
     // Never expose storage identifiers or internal upload keys to student clients.
     if (req.user.role === 'student') {
       return res.json(courses.map(course => ({
