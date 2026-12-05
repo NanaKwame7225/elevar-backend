@@ -18,6 +18,7 @@ const courseSchema = new mongoose.Schema({
   downloadAccess: [{ type: mongoose.Schema.Types.ObjectId, ref: 'User' }],
 
   uploadedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
+  trainerId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
   createdAt: { type: Date, default: Date.now }
 });
 
