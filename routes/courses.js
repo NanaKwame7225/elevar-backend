@@ -61,13 +61,14 @@ router.get('/:id/view', async (req, res) => {
     if (!file) return res.status(404).json({ error: 'Stored lesson file not found' });
     const size = Number(file.length || 0);
     const type = course.contentType || course.fileType || file.contentType || 'application/octet-stream';
-    if (!/^(application\\/pdf|video\\/[a-z0-9.+-]+|audio\\/[a-z0-9.+-]+|image\\/(png|jpeg|gif|webp))$/i.test(type)) return res.status(415).json({ error: 'This file format is not supported for secure in-browser viewing. Ask the manager to upload a PDF or supported media format.' });
-    const safeName = String(course.fileName || 'lesson').replaceAll('/', '_').replaceAll('\\\\', '_').replaceAll('\\r', '_').replaceAll('\\n', '_').replaceAll('"', '_');
+    const safePreview = type === 'application/pdf' || type.startsWith('video/') || type.startsWith('audio/') || ['image/png','image/jpeg','image/gif','image/webp'].includes(type);
+    if (!safePreview) return res.status(415).json({ error: 'This file format is not supported for secure in-browser viewing. Ask the manager to upload a PDF or supported media format.' });
+    const safeName = String(course.fileName || 'lesson').split('/').join('_').split(String.fromCharCode(92)).join('_').split(String.fromCharCode(13)).join('_').split(String.fromCharCode(10)).join('_').split('"').join('_');
     res.set({ 'Content-Type': type, 'Content-Disposition': "inline; filename*=UTF-8''" + encodeURIComponent(safeName), 'Accept-Ranges': 'bytes', 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff' });
     let start = 0, end = Math.max(0, size - 1), status = 200;
     const range = req.headers.range;
     if (range) {
-      const match = /^bytes=(\\d*)-(\\d*)$/.exec(range);
+      const match = /^bytes=(\d*)-(\d*)$/.exec(range);
       if (!match || !size) { res.set('Content-Range', 'bytes */' + size); return res.status(416).end(); }
       if (!match[1] && !match[2]) { res.set('Content-Range', 'bytes */' + size); return res.status(416).end(); }
       if (!match[1]) { const suffix = Number(match[2]); start = Math.max(0, size - suffix); }
