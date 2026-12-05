@@ -45,7 +45,7 @@ function mime(v) {
 
 
 const MAX_WATERMARK_VIDEO_BYTES = Number(process.env.MAX_WATERMARK_VIDEO_BYTES || 2 * 1024 ** 3);
-const WATERMARK_TEXT = 'Lesson by Mr. Agya Yaw Asomani';
+const WATERMARK_TEXT = 'Elevar Music Academy';
 const MAX_WATERMARK_DOCUMENT_BYTES = Number(process.env.MAX_WATERMARK_DOCUMENT_BYTES || 250 * 1024 ** 2);
 
 // Permanently burns the academy watermark into the video pixels before the
@@ -61,7 +61,7 @@ async function watermarkVideo(originalFileId, originalName, uploadedBy) {
     console.log('[watermark:video:download:start]', String(originalFileId));
     await pipeline(bucket.openDownloadStream(originalFileId), fs.createWriteStream(inputPath));
     console.log('[watermark:video:download:done]', String(originalFileId));
-    const svg = Buffer.from(`<svg width="1500" height="110" xmlns="http://www.w3.org/2000/svg"><rect x="0" y="0" width="1500" height="110" rx="12" fill="#111" fill-opacity="0.58"/><text x="1470" y="74" text-anchor="end" font-family="Arial, sans-serif" font-size="48" font-weight="700" fill="#fff">Lesson by Mr. Agya Yaw Asomani</text></svg>`);
+    const svg = Buffer.from(`<svg width="1500" height="110" xmlns="http://www.w3.org/2000/svg"><rect x="0" y="0" width="1500" height="110" rx="12" fill="#111" fill-opacity="0.58"/><text x="1470" y="74" text-anchor="end" font-family="Arial, sans-serif" font-size="48" font-weight="700" fill="#fff">Elevar Music Academy</text></svg>`);
     await sharp(svg).png().toFile(watermarkPath);
     console.log('[watermark:video:ffmpeg:start]', String(originalFileId));
     await new Promise((resolve, reject) => {
@@ -91,7 +91,7 @@ async function watermarkVideo(originalFileId, originalName, uploadedBy) {
     const filename = path.parse(String(originalName || 'lesson')).name.replace(/[^a-zA-Z0-9._-]/g, '_') + '-watermarked.mp4';
     const upload = bucket.openUploadStream(filename, {
       contentType: 'video/mp4',
-      metadata: { uploadedBy: String(uploadedBy), kind: 'course', watermarked: true, watermarkText: 'Lesson by Mr. Agya Yaw Asomani' }
+      metadata: { uploadedBy: String(uploadedBy), kind: 'course', watermarked: true, watermarkText: WATERMARK_TEXT }
     });
     newFileId = upload.id;
     await pipeline(fs.createReadStream(outputPath), upload);
@@ -230,7 +230,7 @@ router.post('/init', async (req, res) => {
     const { kind = 'course', title, description, level, instrument, fileName, fileSize, contentType, examId, questionId } = req.body || {};
     const size = Number(fileSize);
     if (!['course', 'exam-answer'].includes(kind)) return res.status(400).json({ error: 'Unsupported upload type' });
-    if (kind === 'course' && req.user.role !== 'manager') return res.status(403).json({ error: 'Only managers can upload course materials' });
+    if (kind === 'course' && !['manager', 'trainer'].includes(req.user.role)) return res.status(403).json({ error: 'Only managers and approved trainers can upload course materials' });
     if (kind === 'exam-answer') {
       if (req.user.role !== 'student') return res.status(403).json({ error: 'Only students can upload exam answers' });
       const exam = await Exam.findById(examId);
@@ -241,6 +241,7 @@ router.post('/init', async (req, res) => {
       return res.status(400).json({ error: 'Invalid file name or size. Configured maximum is ' + Math.floor(MAX_UPLOAD_BYTES / 1024 ** 3) + ' GB.' });
     }
     if (kind === 'course' && (!title || !level || !instrument)) return res.status(400).json({ error: 'Title, level and instrument are required' });
+    if (kind === 'course' && req.user.role === 'trainer' && String(instrument) !== String(req.user.instrument)) return res.status(403).json({ error: 'Trainers can only upload materials for their assigned instrument.' });
     if (kind === 'course' && isVideoFile(fileName, contentType) && size > MAX_WATERMARK_VIDEO_BYTES) return res.status(413).json({ error: 'Videos must be 2 GB or smaller for automatic permanent watermarking. Please compress the video and upload again.' });
     if (kind === 'course' && isPdfFile(fileName, contentType) && size > MAX_WATERMARK_DOCUMENT_BYTES) return res.status(413).json({ error: 'PDF documents must be 250 MB or smaller for automatic permanent watermarking.' });
 
@@ -341,7 +342,8 @@ router.post('/complete', async (req, res) => {
       title: s.title, description: s.description, level: s.level, instrument: s.instrument,
       fileId: s.fileId, fileKey: null, fileName: s.fileName,
       fileSize: s.fileSize, contentType: s.contentType, fileType: s.contentType,
-      uploadedBy: req.user._id
+      uploadedBy: req.user._id,
+      trainerId: req.user.role === 'trainer' ? req.user._id : null
     });
     if (isVideo || isPdf) {
       await getGridFSBucket().delete(originalUploadedFileId).catch(err => console.error('[uploads:original-cleanup]', err.message));
