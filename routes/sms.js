@@ -20,4 +20,10 @@ router.post('/send',async(req,res)=>{try{
  res.json({message:'SMS request submitted to Mnotify. Delivery confirmation may take time.',submitted:phones.length,logId:log._id});
 }catch(e){res.status(500).json({error:'Could not submit SMS. Please try again.'});}});
 router.get('/history',async(req,res)=>{try{const logs=await SmsLog.find().sort({createdAt:-1}).limit(50).populate('sentBy','name email').select('-recipientPhones -providerResponse');res.json(logs);}catch(e){res.status(500).json({error:'Could not load SMS history.'});}});
+router.delete('/history/:id',async(req,res)=>{try{
+ const log=await SmsLog.findById(req.params.id);
+ if(!log)return res.status(404).json({error:'SMS history record not found.'});
+ await log.deleteOne();
+ res.json({message:'SMS history record deleted.'});
+}catch(e){res.status(500).json({error:'Could not delete this SMS history record.'});}});
 module.exports=router;
