@@ -145,6 +145,45 @@ router.get('/students', requireAuth, requireRole('manager'), async (req, res) =>
   res.json(students);
 });
 
+
+// Approve all eligible pending accounts in one manager action.
+// Student requests missing their selected level or instrument remain pending
+// so a manager can review and approve those individually.
+router.post('/approve-all', requireAuth, requireRole('manager'), async (req, res) => {
+  try {
+    const pending = await User.find({ status: 'pending' }).sort({ createdAt: 1 });
+    const approved = [];
+    const skipped = [];
+
+    for (const target of pending) {
+      if (target.role === 'student' && (!target.level || !target.instrument)) {
+        skipped.push({ id: String(target._id), name: target.name, reason: 'Student is missing a level or instrument selection' });
+        continue;
+      }
+
+      target.status = 'approved';
+      target.approvedBy = req.user._id;
+      target.approvedAt = new Date();
+      await target.save();
+      approved.push({ id: String(target._id), name: target.name, role: target.role });
+
+      if (target.role === 'student') {
+        sendSMS(target.phone, templates.accountApproved(target.name, target.level, target.instrument)).catch(() => {});
+      }
+    }
+
+    res.json({
+      message: `${approved.length} account(s) approved${skipped.length ? `; ${skipped.length} account(s) need individual review` : ''}.`,
+      approvedCount: approved.length,
+      skippedCount: skipped.length,
+      approved,
+      skipped
+    });
+  } catch (err) {
+    res.status(500).json({ error: 'Could not approve all pending accounts. Please refresh and try again.' });
+  }
+});
+
 router.post('/approve/:userId', requireAuth, requireRole('manager'), async (req, res) => {
   try {
     const { level, instrument, role } = req.body;
