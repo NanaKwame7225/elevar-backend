@@ -11,6 +11,13 @@ const Course = require('../models/Course');
 const Exam = require('../models/Exam');
 const { sendSMS, templates } = require('../utils/sms');
 const User = require('../models/User');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { spawn } = require('child_process');
+const { pipeline } = require('stream/promises');
+const ffmpegPath = require('ffmpeg-static');
+const sharp = require('sharp');
 
 const MAX_UPLOAD_BYTES = Number(process.env.MAX_UPLOAD_BYTES || 50 * 1024 ** 3);
 const CHUNK_BYTES = 8 * 1024 * 1024;
@@ -35,6 +42,54 @@ function mime(v) {
   return s;
 }
 
+
+const MAX_WATERMARK_VIDEO_BYTES = Number(process.env.MAX_WATERMARK_VIDEO_BYTES || 2 * 1024 ** 3);
+
+// Permanently burns the academy watermark into the video pixels before the
+// course record is created. The original upload is never exposed as a course.
+async function watermarkVideo(originalFileId, originalName, uploadedBy) {
+  const bucket = getGridFSBucket();
+  const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'elevar-watermark-'));
+  const inputPath = path.join(dir, 'source-video');
+  const outputPath = path.join(dir, 'watermarked.mp4');
+  const watermarkPath = path.join(dir, 'watermark.png');
+  let newFileId = null;
+  try {
+    await pipeline(bucket.openDownloadStream(originalFileId), fs.createWriteStream(inputPath));
+    const svg = Buffer.from(`<svg width="1500" height="110" xmlns="http://www.w3.org/2000/svg"><rect x="0" y="0" width="1500" height="110" rx="12" fill="#111" fill-opacity="0.58"/><text x="1470" y="74" text-anchor="end" font-family="Arial, sans-serif" font-size="48" font-weight="700" fill="#fff">Lesson by Mr. Agya Yaw Asomani</text></svg>`);
+    await sharp(svg).png().toFile(watermarkPath);
+    await new Promise((resolve, reject) => {
+      const args = [
+        '-hide_banner', '-loglevel', 'error', '-y', '-i', inputPath, '-i', watermarkPath,
+        '-filter_complex', '[0:v][1:v]overlay=W-w-24:H-h-24',
+        '-map', '0:v:0', '-map', '0:a?', '-c:v', 'libx264', '-preset', 'veryfast',
+        '-crf', '23', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '128k',
+        '-movflags', '+faststart', '-shortest', outputPath
+      ];
+      const proc = spawn(ffmpegPath, args, { stdio: ['ignore', 'ignore', 'pipe'] });
+      let stderr = '';
+      proc.stderr.on('data', chunk => { stderr += chunk.toString(); if (stderr.length > 12000) stderr = stderr.slice(-12000); });
+      proc.on('error', reject);
+      proc.on('close', code => code === 0 ? resolve() : reject(new Error('Video watermark processing failed: ' + stderr)));
+    });
+    const outputStat = await fs.promises.stat(outputPath);
+    const filename = path.parse(String(originalName || 'lesson')).name.replace(/[^a-zA-Z0-9._-]/g, '_') + '-watermarked.mp4';
+    const upload = bucket.openUploadStream(filename, {
+      contentType: 'video/mp4',
+      metadata: { uploadedBy: String(uploadedBy), kind: 'course', watermarked: true, watermarkText: 'Lesson by Mr. Agya Yaw Asomani' }
+    });
+    newFileId = upload.id;
+    await pipeline(fs.createReadStream(outputPath), upload);
+    await bucket.delete(originalFileId);
+    return { fileId: newFileId, fileName: filename, fileSize: outputStat.size, contentType: 'video/mp4' };
+  } catch (err) {
+    if (newFileId) await bucket.delete(newFileId).catch(() => {});
+    throw err;
+  } finally {
+    await fs.promises.rm(dir, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
 const router = express.Router();
 router.use(requireAuth, requireApproved);
 
@@ -54,6 +109,7 @@ router.post('/init', async (req, res) => {
       return res.status(400).json({ error: 'Invalid file name or size. Configured maximum is ' + Math.floor(MAX_UPLOAD_BYTES / 1024 ** 3) + ' GB.' });
     }
     if (kind === 'course' && (!title || !level || !instrument)) return res.status(400).json({ error: 'Title, level and instrument are required' });
+    if (kind === 'course' && String(contentType || '').toLowerCase().startsWith('video/') && size > MAX_WATERMARK_VIDEO_BYTES) return res.status(413).json({ error: 'Videos must be 2 GB or smaller for automatic permanent watermarking. Please compress the video and upload again.' });
 
     const id = crypto.randomUUID();
     const filename = safeName(fileName);
@@ -128,6 +184,14 @@ router.post('/complete', async (req, res) => {
         fileId: String(s.fileId), fileName: s.fileName, fileSize: s.fileSize,
         contentType: s.contentType, questionId: s.questionId
       } });
+    }
+
+    if (String(s.contentType || '').toLowerCase().startsWith('video/')) {
+      const processed = await watermarkVideo(s.fileId, s.fileName, req.user._id);
+      s.fileId = processed.fileId;
+      s.fileName = processed.fileName;
+      s.fileSize = processed.fileSize;
+      s.contentType = processed.contentType;
     }
 
     const course = await Course.create({
