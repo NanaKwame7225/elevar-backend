@@ -294,7 +294,13 @@ router.delete('/student/:userId', requireAuth, requireRole('manager'), async (re
 
     // clean up their submissions too
     const Submission = require('../models/Submission');
-    await Submission.deleteMany({ studentId: target._id }).catch(() => {});
+    const submissions = await Submission.find({ studentId: target._id }).select('answers');
+    const { deleteStoredFile } = require('./uploads');
+    const fileIds = submissions.flatMap(sub => (sub.answers || []).map(answer => answer.fileId).filter(Boolean));
+    // Delete stored answer files first. If storage cleanup fails, retain the
+    // student and submission records so the manager can retry safely.
+    for (const fileId of fileIds) await deleteStoredFile(fileId);
+    await Submission.deleteMany({ studentId: target._id });
     await target.deleteOne();
     res.json({ message: `${target.name} has been removed` });
   } catch (err) {
