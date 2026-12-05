@@ -7,7 +7,7 @@ const { requireAuth, requireRole, JWT_SECRET } = require('../middleware/auth');
 const { sendSMS, templates } = require('../utils/sms');
 const { createRateLimiter } = require('../middleware/rateLimit');
 
-const limitRegistration = createRateLimiter({ windowMs: 60 * 60 * 1000, max: 8, message: 'Too many registration attempts. Please try again later.' });
+const limitRegistration = createRateLimiter({ windowMs: 60 * 60 * 1000, max: 25, message: 'Too many registration attempts from this network. Please try again later.' });
 const limitLogin = createRateLimiter({ windowMs: 15 * 60 * 1000, max: 12, message: 'Too many sign-in attempts. Please wait 15 minutes and try again.' });
 const limitForgotPassword = createRateLimiter({ windowMs: 60 * 60 * 1000, max: 3, message: 'Too many password reset requests. Please try again later.' });
 const limitResetPassword = createRateLimiter({ windowMs: 15 * 60 * 1000, max: 12, message: 'Too many reset-code attempts. Please request a new code later.' });
