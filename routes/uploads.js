@@ -64,7 +64,7 @@ async function watermarkVideo(originalFileId, originalName, uploadedBy) {
     await new Promise((resolve, reject) => {
       const args = [
         '-hide_banner', '-loglevel', 'error', '-y', '-i', inputPath, '-i', watermarkPath,
-        '-filter_complex', '[0:v][1:v]overlay=W-w-24:H-h-24',
+        '-filter_complex', '[1:v][0:v]scale2ref=w=main_w*0.9:h=ow/mdar[wm][base];[base][wm]overlay=W-w-12:H-h-12',
         '-map', '0:v:0', '-map', '0:a?', '-c:v', 'libx264', '-preset', 'veryfast',
         '-crf', '23', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '128k',
         '-movflags', '+faststart', outputPath
