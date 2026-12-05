@@ -195,7 +195,8 @@ async function migrateExistingCourseWatermarks() {
   console.log('[watermark:migration:complete]', JSON.stringify(summary));
   return summary;
 }
-\nconst router = express.Router();
+
+const router = express.Router();
 router.use(requireAuth, requireApproved);
 
 router.post('/init', async (req, res) => {
@@ -214,7 +215,8 @@ router.post('/init', async (req, res) => {
       return res.status(400).json({ error: 'Invalid file name or size. Configured maximum is ' + Math.floor(MAX_UPLOAD_BYTES / 1024 ** 3) + ' GB.' });
     }
     if (kind === 'course' && (!title || !level || !instrument)) return res.status(400).json({ error: 'Title, level and instrument are required' });
-    if (kind === 'course' && String(contentType || '').toLowerCase().startsWith('video/') && size > MAX_WATERMARK_VIDEO_BYTES) return res.status(413).json({ error: 'Videos must be 2 GB or smaller for automatic permanent watermarking. Please compress the video and upload again.' });\n    if (kind === 'course' && (String(contentType || '').toLowerCase() === 'application/pdf' || String(fileName).toLowerCase().endsWith('.pdf')) && size > MAX_WATERMARK_DOCUMENT_BYTES) return res.status(413).json({ error: 'PDF documents must be 250 MB or smaller for automatic permanent watermarking.' });
+    if (kind === 'course' && String(contentType || '').toLowerCase().startsWith('video/') && size > MAX_WATERMARK_VIDEO_BYTES) return res.status(413).json({ error: 'Videos must be 2 GB or smaller for automatic permanent watermarking. Please compress the video and upload again.' });
+    if (kind === 'course' && (String(contentType || '').toLowerCase() === 'application/pdf' || String(fileName).toLowerCase().endsWith('.pdf')) && size > MAX_WATERMARK_DOCUMENT_BYTES) return res.status(413).json({ error: 'PDF documents must be 250 MB or smaller for automatic permanent watermarking.' });
 
     const id = crypto.randomUUID();
     const filename = safeName(fileName);
