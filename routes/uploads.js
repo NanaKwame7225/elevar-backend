@@ -64,7 +64,7 @@ async function watermarkVideo(originalFileId, originalName, uploadedBy) {
         '-filter_complex', '[0:v][1:v]overlay=W-w-24:H-h-24',
         '-map', '0:v:0', '-map', '0:a?', '-c:v', 'libx264', '-preset', 'veryfast',
         '-crf', '23', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '128k',
-        '-movflags', '+faststart', '-shortest', outputPath
+        '-movflags', '+faststart', outputPath
       ];
       const proc = spawn(ffmpegPath, args, { stdio: ['ignore', 'ignore', 'pipe'] });
       let stderr = '';
@@ -210,6 +210,7 @@ router.post('/complete', async (req, res) => {
     console.error('[uploads:complete]', err);
     sessions.delete(String(uploadId));
     try { s.stream.abort(); } catch (_) {}
+    if (s.kind === 'course' && s.fileId) await getGridFSBucket().delete(s.fileId).catch(() => {});
     res.status(500).json({ error: err.message || 'Could not complete upload' });
   }
 });
