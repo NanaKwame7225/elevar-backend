@@ -1,8 +1,8 @@
 const buckets = new Map();
 
-function createRateLimiter({ windowMs, max, message }) {
+function createRateLimiter({ windowMs, max, message, keyGenerator }) {
   return (req, res, next) => {
-    const key = String(req.ip || req.socket.remoteAddress || 'unknown');
+    const key = String(typeof keyGenerator === 'function' ? keyGenerator(req) : (req.ip || req.socket.remoteAddress || 'unknown'));
     const now = Date.now();
     let entry = buckets.get(key);
     if (!entry || entry.resetAt <= now) {
