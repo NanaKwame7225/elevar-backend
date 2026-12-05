@@ -35,6 +35,10 @@ app.use(express.json({ limit: '10mb' }));
 app.get('/', (req, res) => {
   res.json({ status: 'ok', service: 'Elevar Music Academy API' });
 });
+app.get('/health', (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  res.status(mongoose.connection.readyState === 1 ? 200 : 503).json({ status: mongoose.connection.readyState === 1 ? 'ok' : 'starting', database: mongoose.connection.readyState === 1 ? 'connected' : 'connecting' });
+});
 
 app.use('/api/auth', authRoutes);
 app.use('/api/courses', courseRoutes);
