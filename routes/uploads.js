@@ -183,15 +183,17 @@ async function migrateExistingCourseWatermarks() {
   const summary = { scanned: courses.length, watermarkedVideos: 0, watermarkedPdfs: 0, alreadyWatermarked: 0, skipped: 0, failed: 0 };
   console.log('[watermark:migration:scan-complete]', JSON.stringify({ scanned: courses.length }));
   for (const course of courses) {
+    console.log('[watermark:migration:file:start]', JSON.stringify({ id: String(course._id), name: course.fileName, contentType: course.contentType || course.fileType, size: course.fileSize }));
     try {
       const result = await applyCourseWatermark(course, course.uploadedBy || 'system-migration');
       if (result.processed === 'video') summary.watermarkedVideos++;
       else if (result.processed === 'pdf') summary.watermarkedPdfs++;
       else if (result.skipped === 'already-watermarked') summary.alreadyWatermarked++;
       else summary.skipped++;
+      console.log('[watermark:migration:file:done]', JSON.stringify({ id: String(course._id), result }));
     } catch (err) {
       summary.failed++;
-      console.error('[watermark:migration]', String(course._id), err.message);
+      console.error('[watermark:migration:file:failed]', String(course._id), err && err.stack ? err.stack : err);
     }
   }
   console.log('[watermark:migration:complete]', JSON.stringify(summary));
