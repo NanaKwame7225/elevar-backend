@@ -56,7 +56,7 @@ router.get('/:id/view-url', requireAuth, requireApproved, async (req, res) => {
       return res.status(403).json({ error: 'This material is not assigned to your level/instrument' });
     }
     if (!course.fileId) return res.status(415).json({ error: 'This older external file cannot be securely previewed yet. Please ask the manager to re-upload it.' });
-    const token = jwt.sign({ purpose: 'course-view', courseId: String(course._id), userId: String(req.user._id) }, require('../middleware/auth').JWT_SECRET, { expiresIn: '2m' });
+    const token = jwt.sign({ purpose: 'course-view', courseId: String(course._id), userId: String(req.user._id) }, require('../middleware/auth').JWT_SECRET, { expiresIn: '1h' });
     res.json({ url: '/api/courses/' + course._id + '/view?token=' + encodeURIComponent(token), fileName: course.fileName, contentType: course.contentType || course.fileType || 'application/octet-stream' });
   } catch (err) {
     console.error('[courses:view-url]', err);
