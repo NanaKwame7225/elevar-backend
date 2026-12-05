@@ -45,7 +45,7 @@ function mime(v) {
 
 
 const MAX_WATERMARK_VIDEO_BYTES = Number(process.env.MAX_WATERMARK_VIDEO_BYTES || 2 * 1024 ** 3);
-const WATERMARK_TEXT = 'Elevar Music Academy';
+const WATERMARK_TEXT = 'Lesson by Mr. Agya Yaw Asomani';
 const MAX_WATERMARK_DOCUMENT_BYTES = Number(process.env.MAX_WATERMARK_DOCUMENT_BYTES || 250 * 1024 ** 2);
 
 // Permanently burns the academy watermark into the video pixels before the
@@ -61,7 +61,7 @@ async function watermarkVideo(originalFileId, originalName, uploadedBy) {
     console.log('[watermark:video:download:start]', String(originalFileId));
     await pipeline(bucket.openDownloadStream(originalFileId), fs.createWriteStream(inputPath));
     console.log('[watermark:video:download:done]', String(originalFileId));
-    const svg = Buffer.from(`<svg width="1500" height="110" xmlns="http://www.w3.org/2000/svg"><rect x="0" y="0" width="1500" height="110" rx="12" fill="#111" fill-opacity="0.58"/><text x="1470" y="74" text-anchor="end" font-family="Arial, sans-serif" font-size="48" font-weight="700" fill="#fff">Elevar Music Academy</text></svg>`);
+    const svg = Buffer.from(`<svg width="1500" height="110" xmlns="http://www.w3.org/2000/svg"><rect x="0" y="0" width="1500" height="110" rx="12" fill="#111" fill-opacity="0.58"/><text x="1470" y="74" text-anchor="end" font-family="Arial, sans-serif" font-size="48" font-weight="700" fill="#fff">${WATERMARK_TEXT}</text></svg>`);
     await sharp(svg).png().toFile(watermarkPath);
     console.log('[watermark:video:ffmpeg:start]', String(originalFileId));
     await new Promise((resolve, reject) => {
