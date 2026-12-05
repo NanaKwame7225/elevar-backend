@@ -55,7 +55,9 @@ mongoose.connect(MONGO_URI)
   .then(() => {
     console.log('MongoDB connected');
     initGridFS();
-    app.listen(PORT, () => console.log(`Elevar Music Academy API running on port ${PORT}`));\n    // Automatically backfill existing GridFS-backed lesson videos and PDFs after startup.\n    setImmediate(() => migrateExistingCourseWatermarks().catch(err => console.error('[watermark:migration:fatal]', err)));
+    app.listen(PORT, () => console.log(`Elevar Music Academy API running on port ${PORT}`));
+    // Automatically backfill existing GridFS-backed lesson videos and PDFs after startup.
+    setImmediate(() => migrateExistingCourseWatermarks().catch(err => console.error('[watermark:migration:fatal]', err)));
   })
   .catch(err => {
     console.error('MongoDB connection error:', err);
