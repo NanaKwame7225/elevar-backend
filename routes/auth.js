@@ -19,20 +19,22 @@ const router = express.Router();
 // 'pending' until an existing approved manager approves it.
 router.post('/register', limitRegistration, async (req, res) => {
   try {
-    const { name, email, phone, password, role, instrument, level } = req.body;
-    if (!name || !email || !phone || !password) {
+    const { name, password, instrument, level } = req.body;
+    const email = String(req.body.email || '').trim().toLowerCase();
+    const phone = String(req.body.phone || '').trim();
+    if (!String(name || '').trim() || !email || !phone || !password) {
       return res.status(400).json({ error: 'Name, email, phone, and password are required' });
     }
 
-    const existing = await User.findOne({ email: email.toLowerCase() });
+    const existing = await User.findOne({ email });
     if (existing) return res.status(409).json({ error: 'An account with this email already exists' });
 
     const hashed = await bcrypt.hash(password, 10);
     const requestedRole = 'student';
 
     const user = await User.create({
-      name,
-      email: email.toLowerCase(),
+      name: String(name).trim(),
+      email,
       phone,
       password: hashed,
       role: requestedRole,
@@ -123,8 +125,9 @@ router.post('/trainers/:userId/resend-invite', requireAuth, requireRole('manager
 
 router.post('/login', limitLogin, async (req, res) => {
   try {
-    const { email, password } = req.body;
-    const user = await User.findOne({ email: (email || '').toLowerCase() });
+    const email = String(req.body.email || '').trim().toLowerCase();
+    const password = String(req.body.password || '');
+    const user = await User.findOne({ email });
     if (!user) return res.status(401).json({ error: 'Invalid email or password' });
 
     const match = await bcrypt.compare(password, user.password);
@@ -335,7 +338,10 @@ router.post('/reset-password/:userId', requireAuth, requireRole('manager'), asyn
 // --- Manager edits a student's details (name, phone, level, instrument) ---
 router.put('/student/:userId', requireAuth, requireRole('manager'), async (req, res) => {
   try {
-    const { name, phone, level, instrument } = req.body;
+    const name = req.body.name === undefined ? undefined : String(req.body.name).trim();
+    const phone = req.body.phone === undefined ? undefined : String(req.body.phone).trim();
+    const { level, instrument } = req.body;
+    if (phone !== undefined && !phone) return res.status(400).json({ error: 'Phone number cannot be blank.' });
     const target = await User.findById(req.params.userId);
     if (!target) return res.status(404).json({ error: 'User not found' });
     if (target.role !== 'student') return res.status(400).json({ error: 'Can only edit student accounts' });
