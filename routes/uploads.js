@@ -58,9 +58,12 @@ async function watermarkVideo(originalFileId, originalName, uploadedBy) {
   const watermarkPath = path.join(dir, 'watermark.png');
   let newFileId = null;
   try {
+    console.log('[watermark:video:download:start]', String(originalFileId));
     await pipeline(bucket.openDownloadStream(originalFileId), fs.createWriteStream(inputPath));
+    console.log('[watermark:video:download:done]', String(originalFileId));
     const svg = Buffer.from(`<svg width="1500" height="110" xmlns="http://www.w3.org/2000/svg"><rect x="0" y="0" width="1500" height="110" rx="12" fill="#111" fill-opacity="0.58"/><text x="1470" y="74" text-anchor="end" font-family="Arial, sans-serif" font-size="48" font-weight="700" fill="#fff">Lesson by Mr. Agya Yaw Asomani</text></svg>`);
     await sharp(svg).png().toFile(watermarkPath);
+    console.log('[watermark:video:ffmpeg:start]', String(originalFileId));
     await new Promise((resolve, reject) => {
       const args = [
         '-hide_banner', '-loglevel', 'error', '-y', '-i', inputPath, '-i', watermarkPath,
@@ -71,11 +74,20 @@ async function watermarkVideo(originalFileId, originalName, uploadedBy) {
       ];
       const proc = spawn(ffmpegPath, args, { stdio: ['ignore', 'ignore', 'pipe'] });
       let stderr = '';
+      const timeout = setTimeout(() => {
+        proc.kill('SIGKILL');
+        reject(new Error('Video watermark processing timed out after 10 minutes'));
+      }, 10 * 60 * 1000);
       proc.stderr.on('data', chunk => { stderr += chunk.toString(); if (stderr.length > 12000) stderr = stderr.slice(-12000); });
-      proc.on('error', reject);
-      proc.on('close', code => code === 0 ? resolve() : reject(new Error('Video watermark processing failed: ' + stderr)));
+      proc.on('error', err => { clearTimeout(timeout); reject(err); });
+      proc.on('close', code => {
+        clearTimeout(timeout);
+        if (code === 0) { console.log('[watermark:video:ffmpeg:done]', String(originalFileId)); resolve(); }
+        else reject(new Error('Video watermark processing failed: ' + stderr));
+      });
     });
     const outputStat = await fs.promises.stat(outputPath);
+    console.log('[watermark:video:upload:start]', String(originalFileId), outputStat.size);
     const filename = path.parse(String(originalName || 'lesson')).name.replace(/[^a-zA-Z0-9._-]/g, '_') + '-watermarked.mp4';
     const upload = bucket.openUploadStream(filename, {
       contentType: 'video/mp4',
@@ -83,6 +95,7 @@ async function watermarkVideo(originalFileId, originalName, uploadedBy) {
     });
     newFileId = upload.id;
     await pipeline(fs.createReadStream(outputPath), upload);
+    console.log('[watermark:video:upload:done]', String(originalFileId), String(newFileId));
     return { fileId: newFileId, fileName: filename, fileSize: outputStat.size, contentType: 'video/mp4' };
   } catch (err) {
     if (newFileId) await bucket.delete(newFileId).catch(() => {});
