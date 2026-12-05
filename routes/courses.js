@@ -1,6 +1,7 @@
 const express = require('express');
 const jwt = require('jsonwebtoken');
 const Course = require('../models/Course');
+const User = require('../models/User');
 const { requireAuth, requireRole, requireApproved } = require('../middleware/auth');
 const { getGridFSBucket } = require('../gridfs');
 
@@ -24,6 +25,21 @@ router.get('/', requireAuth, requireApproved, async (req, res) => {
       if (req.query.instrument) filter.instrument = req.query.instrument;
     }
     const courses = await Course.find(filter).sort({ createdAt: -1 });
+    // Never expose storage identifiers or internal upload keys to student clients.
+    if (req.user.role === 'student') {
+      return res.json(courses.map(course => ({
+        _id: course._id,
+        title: course.title,
+        description: course.description,
+        level: course.level,
+        instrument: course.instrument,
+        fileName: course.fileName,
+        fileType: course.fileType,
+        contentType: course.contentType,
+        fileSize: course.fileSize,
+        createdAt: course.createdAt
+      })));
+    }
     res.json(courses);
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -40,7 +56,7 @@ router.get('/:id/view-url', requireAuth, requireApproved, async (req, res) => {
       return res.status(403).json({ error: 'This material is not assigned to your level/instrument' });
     }
     if (!course.fileId) return res.status(415).json({ error: 'This older external file cannot be securely previewed yet. Please ask the manager to re-upload it.' });
-    const token = jwt.sign({ purpose: 'course-view', courseId: String(course._id), userId: String(req.user._id) }, require('../middleware/auth').JWT_SECRET, { expiresIn: '10m' });
+    const token = jwt.sign({ purpose: 'course-view', courseId: String(course._id), userId: String(req.user._id) }, require('../middleware/auth').JWT_SECRET, { expiresIn: '2m' });
     res.json({ url: '/api/courses/' + course._id + '/view?token=' + encodeURIComponent(token), fileName: course.fileName, contentType: course.contentType || course.fileType || 'application/octet-stream' });
   } catch (err) {
     console.error('[courses:view-url]', err);
@@ -53,9 +69,18 @@ router.get('/:id/view', async (req, res) => {
   try {
     const claims = jwt.verify(String(req.query.token || ''), require('../middleware/auth').JWT_SECRET);
     if (claims.purpose !== 'course-view' || !claims.userId || claims.courseId !== String(req.params.id)) return res.status(403).json({ error: 'Invalid lesson viewing permission' });
+    // Re-check the account and assignment on every stream/range request. A copied
+    // viewing URL stops working if the student is suspended or the assignment changes.
+    const student = await User.findById(claims.userId).select('role status level instrument');
+    if (!student || student.role !== 'student' || student.status !== 'approved') {
+      return res.status(403).json({ error: 'Student account is not authorized to view this lesson' });
+    }
     const course = await Course.findById(req.params.id);
-    if (!course || !course.fileId || String(course.level) === '' ) return res.status(404).json({ error: 'Lesson file not found' });
+    if (!course || !course.fileId) return res.status(404).json({ error: 'Lesson file not found' });
     if (String(course._id) !== claims.courseId) return res.status(403).json({ error: 'Lesson permission mismatch' });
+    if (course.level !== student.level || course.instrument !== student.instrument) {
+      return res.status(403).json({ error: 'This lesson is no longer assigned to this student' });
+    }
     const bucket = getGridFSBucket();
     const file = await bucket.find({ _id: course.fileId }).next();
     if (!file) return res.status(404).json({ error: 'Stored lesson file not found' });
