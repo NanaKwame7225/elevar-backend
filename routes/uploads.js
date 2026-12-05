@@ -76,8 +76,8 @@ async function watermarkVideo(originalFileId, originalName, uploadedBy) {
       let stderr = '';
       const timeout = setTimeout(() => {
         proc.kill('SIGKILL');
-        reject(new Error('Video watermark processing timed out after 10 minutes'));
-      }, 10 * 60 * 1000);
+        reject(new Error('Video watermark processing timed out after 60 minutes'));
+      }, 60 * 60 * 1000);
       proc.stderr.on('data', chunk => { stderr += chunk.toString(); if (stderr.length > 12000) stderr = stderr.slice(-12000); });
       proc.on('error', err => { clearTimeout(timeout); reject(err); });
       proc.on('close', code => {
