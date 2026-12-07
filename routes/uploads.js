@@ -328,7 +328,6 @@ router.post('/init', async (req, res) => {
     };
     // All new files enter Tigris. Video/PDF course assets are watermarked from a
     // temporary local copy before the original object is replaced.
-    const useTigris = true;
     const tigrisUpload = beginTigrisUpload(kind === 'exam-answer' ? 'exam-answers' : 'course-materials', contentTypeValue, metadata);
     const stream = tigrisUpload.stream;
     sessions.set(id, {
