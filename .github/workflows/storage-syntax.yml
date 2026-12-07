@@ -1,4 +1,4 @@
-name: Storage migration syntax
+name: Storage migration checks
 
 on:
   push:
@@ -9,18 +9,25 @@ on:
       - main
 
 jobs:
-  syntax:
+  storage-checks:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 20
-      - name: Check changed storage modules
+      - name: Install dependencies
+        run: npm install --ignore-scripts --no-audit --no-fund
+      - name: Syntax checks
         run: |
+          node --check server.js
           node --check storage/tigris.js
           node --check storage/file-store.js
           node --check routes/uploads.js
           node --check routes/courses.js
           node --check routes/exams.js
+          node --check models/Course.js
           node --check models/Submission.js
+          node --check scripts/migrate-gridfs-to-tigris.js
+      - name: Storage migration unit tests
+        run: node --test test/storage-migration.test.js
