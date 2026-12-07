@@ -318,9 +318,10 @@ router.post('/init', async (req, res) => {
       uploadedBy: String(req.user._id), kind,
       ...(examId ? { examId: String(examId), questionId: String(questionId) } : {})
     };
-    // Exam answer uploads use Tigris. Course uploads remain on GridFS until
-    // the watermark pipeline has been migrated and verified end-to-end.
-    const tigrisUpload = kind === 'exam-answer'
+    // Exam answers and non-watermarked course documents use Tigris. Video/PDF
+    // course assets stay on GridFS until permanent watermark processing is migrated.
+    const useTigris = kind === 'exam-answer' || (kind === 'course' && !isVideoFile(filename, contentTypeValue) && !isPdfFile(filename, contentTypeValue));
+    const tigrisUpload = useTigris
       ? beginTigrisUpload('exam-answers', contentTypeValue, metadata)
       : null;
     const stream = tigrisUpload
@@ -412,12 +413,12 @@ router.post('/complete', async (req, res) => {
 
     const course = await Course.create({
       title: s.title, description: s.description, level: s.level, instrument: s.instrument,
-      fileId: s.fileId, fileKey: null, fileName: s.fileName,
+      fileId: s.fileId, fileKey: s.fileKey, fileName: s.fileName,
       fileSize: s.fileSize, contentType: s.contentType, fileType: s.contentType,
       uploadedBy: req.user._id,
       trainerId: req.user.role === 'trainer' ? req.user._id : null
     });
-    if (isVideo || isPdf) {
+    if ((isVideo || isPdf) && originalUploadedFileId) {
       await getGridFSBucket().delete(originalUploadedFileId).catch(err => console.error('[uploads:original-cleanup]', err.message));
     }
     try {
