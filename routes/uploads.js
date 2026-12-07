@@ -19,6 +19,8 @@ const { pipeline } = require('stream/promises');
 const ffmpegPath = require('ffmpeg-static');
 const sharp = require('sharp');
 const { PDFDocument, StandardFonts, rgb, degrees } = require('pdf-lib');
+const { beginTigrisUpload, downloadTigrisToFile, removeTigris } = require('../storage/file-store');
+const { headObject: tigrisHead } = require('../storage/tigris');
 
 const MAX_UPLOAD_BYTES = Number(process.env.MAX_UPLOAD_BYTES || 50 * 1024 ** 3);
 const CHUNK_BYTES = 8 * 1024 * 1024;
@@ -312,22 +314,28 @@ router.post('/init', async (req, res) => {
     const id = crypto.randomUUID();
     const filename = safeName(fileName);
     const contentTypeValue = mime(contentType);
-    const stream = getGridFSBucket().openUploadStream(filename, {
-      contentType: contentTypeValue,
-      metadata: {
-        uploadedBy: String(req.user._id), kind,
-        ...(examId ? { examId: String(examId), questionId: String(questionId) } : {})
-      }
-    });
+    const metadata = {
+      uploadedBy: String(req.user._id), kind,
+      ...(examId ? { examId: String(examId), questionId: String(questionId) } : {})
+    };
+    // Exam answer uploads use Tigris. Course uploads remain on GridFS until
+    // the watermark pipeline has been migrated and verified end-to-end.
+    const tigrisUpload = kind === 'exam-answer'
+      ? beginTigrisUpload('exam-answers', contentTypeValue, metadata)
+      : null;
+    const stream = tigrisUpload
+      ? tigrisUpload.stream
+      : getGridFSBucket().openUploadStream(filename, { contentType: contentTypeValue, metadata });
     sessions.set(id, {
-      id, stream, fileId: stream.id, createdBy: String(req.user._id), kind,
+      id, stream, fileId: tigrisUpload ? null : stream.id, fileKey: tigrisUpload ? tigrisUpload.key : null,
+      uploadDone: tigrisUpload ? tigrisUpload.done : null, storage: tigrisUpload ? 'tigris' : 'gridfs', createdBy: String(req.user._id), kind,
       title, description: description || '', level, instrument,
       examId: examId ? String(examId) : null,
       questionId: questionId ? String(questionId) : null,
       fileName: filename, fileSize: size, contentType: contentTypeValue,
       received: 0, nextPart: 1, createdAt: Date.now()
     });
-    res.status(201).json({ uploadId: id, partSizeHint: CHUNK_BYTES, maxParts: MAX_PARTS, storage: 'MongoDB GridFS' });
+    res.status(201).json({ uploadId: id, partSizeHint: CHUNK_BYTES, maxParts: MAX_PARTS, storage: kind === 'exam-answer' ? 'Tigris' : 'MongoDB GridFS' });
   } catch (err) {
     console.error('[uploads:init]', err);
     res.status(500).json({ error: err.message || 'Could not start upload' });
@@ -371,15 +379,15 @@ router.post('/complete', async (req, res) => {
       return res.status(400).json({ error: 'Invalid upload manifest' });
     }
     await new Promise((resolve, reject) => {
-      s.stream.once('finish', resolve);
       s.stream.once('error', reject);
-      s.stream.end();
+      s.stream.end(resolve);
     });
+    if (s.uploadDone) await s.uploadDone;
     sessions.delete(String(uploadId));
 
     if (s.kind === 'exam-answer') {
       return res.json({ ok: true, fileRef: {
-        fileId: String(s.fileId), fileName: s.fileName, fileSize: s.fileSize,
+        fileKey: s.fileKey, fileName: s.fileName, fileSize: s.fileSize,
         contentType: s.contentType, questionId: s.questionId
       } });
     }
@@ -451,7 +459,16 @@ async function courseDownloadUrl(req, res) {
   }
 }
 
-async function verifyExamAnswerFile(fileId, userId, examId, questionId) {
+async function verifyExamAnswerFile(fileRef, userId, examId, questionId) {
+  if (fileRef && typeof fileRef === 'object' && fileRef.fileKey) {
+    try {
+      const head = await tigrisHead(fileRef.fileKey);
+      const m = head.Metadata || {};
+      if (m.kind !== 'exam-answer' || m.uploadedby !== String(userId) || m.examid !== String(examId) || m.questionid !== String(questionId)) return null;
+      return { fileKey: fileRef.fileKey, fileName: fileRef.fileName || 'exam-answer', contentType: fileRef.contentType || head.ContentType || 'application/octet-stream', fileSize: Number(head.ContentLength || 0) };
+    } catch (_) { return null; }
+  }
+  const fileId = fileRef && typeof fileRef === 'object' ? fileRef.fileId : fileRef;
   let id;
   try { id = new mongoose.Types.ObjectId(String(fileId)); } catch (_) { return null; }
   const file = await getGridFSBucket().find({ _id: id }).next();
@@ -461,10 +478,11 @@ async function verifyExamAnswerFile(fileId, userId, examId, questionId) {
   return { fileId: id, fileName: file.filename, contentType: file.contentType || 'application/octet-stream', fileSize: file.length || 0 };
 }
 
-async function deleteStoredFile(fileId) {
-  if (!fileId) return;
+async function deleteStoredFile(fileRef) {
+  if (!fileRef) return;
+  if (typeof fileRef === 'string' && fileRef.includes('/')) return removeTigris(fileRef);
   let id;
-  try { id = new mongoose.Types.ObjectId(String(fileId)); } catch (_) { return; }
+  try { id = new mongoose.Types.ObjectId(String(fileRef)); } catch (_) { return; }
   await getGridFSBucket().delete(id);
 }
 
