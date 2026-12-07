@@ -100,13 +100,14 @@ router.post('/:id/submit', requireAuth, requireRole('student'), requireApproved,
         hasFileQuestion = true;
         const file = fileAnswers.find(f => String(f.questionId) === String(q._id));
         let verified = null;
-        if (file && file.fileId) {
-          verified = await verifyExamAnswerFile(file.fileId, req.user._id, exam._id, q._id);
+        if (file && (file.fileKey || file.fileId)) {
+          verified = await verifyExamAnswerFile(file, req.user._id, exam._id, q._id);
           if (!verified) return res.status(400).json({ error: 'An uploaded exam file is invalid or does not belong to you' });
         }
         answerDocs.push({
           questionId: q._id, type: 'file',
-          fileId: verified ? verified.fileId : null,
+          fileId: verified ? verified.fileId || null : null,
+          fileKey: verified ? verified.fileKey || null : null,
           fileName: verified ? file.fileName : null,
           contentType: verified ? verified.contentType : 'application/octet-stream',
           fileSize: verified ? verified.fileSize : 0,
@@ -200,14 +201,13 @@ router.get('/submissions/:submissionId/file/:questionId', requireAuth, async (re
       return res.status(403).json({ error: 'Not authorized' });
     }
     const ans = submission.answers.find(a => String(a.questionId) === req.params.questionId);
-    if (!ans || !ans.fileId) return res.status(404).json({ error: 'File not found' });
-
-    if (!ans.fileId) return res.status(404).json({ error: 'File not found' });
-    const { getGridFSBucket } = require('../gridfs');
+    if (!ans || (!ans.fileId && !ans.fileKey)) return res.status(404).json({ error: 'File not found' });
     const safeName = String(ans.fileName || 'exam-answer').replaceAll('/', '_').replaceAll(String.fromCharCode(92), '_').replaceAll(String.fromCharCode(10), '_').replaceAll(String.fromCharCode(13), '_').replaceAll('"', '_');
     res.set('Content-Type', ans.contentType || 'application/octet-stream');
     res.set('Content-Disposition', "attachment; filename*=UTF-8''" + encodeURIComponent(safeName));
-    const stream = getGridFSBucket().openDownloadStream(ans.fileId);
+    const stream = ans.fileKey
+      ? (await require('../storage/tigris').getObject(ans.fileKey)).Body
+      : require('../gridfs').getGridFSBucket().openDownloadStream(ans.fileId);
     stream.on('error', err => {
       console.error('[exams:answer-download]', err);
       if (!res.headersSent) res.status(404).json({ error: 'Stored exam answer could not be found.' });
