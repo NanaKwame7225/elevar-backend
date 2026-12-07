@@ -1,0 +1,26 @@
+name: Storage migration syntax
+
+on:
+  push:
+    branches:
+      - feature/tigris-storage
+  pull_request:
+    branches:
+      - main
+
+jobs:
+  syntax:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Check changed storage modules
+        run: |
+          node --check storage/tigris.js
+          node --check storage/file-store.js
+          node --check routes/uploads.js
+          node --check routes/courses.js
+          node --check routes/exams.js
+          node --check models/Submission.js
