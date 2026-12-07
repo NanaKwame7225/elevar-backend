@@ -1,0 +1,32 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { Readable } = require('node:stream');
+const crypto = require('node:crypto');
+const { parseArgs, targetKey, safeMetadata, hashObject } = require('../scripts/migrate-gridfs-to-tigris');
+
+test('migration defaults to read-only dry-run', () => {
+  assert.deepEqual(parseArgs([]), { execute: false, manifest: null });
+});
+test('execute mode must be explicitly requested', () => {
+  assert.equal(parseArgs(['--execute']).execute, true);
+});
+test('manifest path is parsed and unknown options are rejected', () => {
+  assert.equal(parseArgs(['--manifest=/tmp/report.json']).manifest, '/tmp/report.json');
+  assert.throws(() => parseArgs(['--delete-source']), /Unknown argument/);
+});
+test('legacy object keys are stable and namespaced', () => {
+  assert.equal(targetKey('abc123'), 'legacy-gridfs/abc123');
+});
+test('metadata preserves source identity and checksum without unsafe values', () => {
+  const meta = safeMetadata({ _id: 'abc', filename: 'lesson.pdf', contentType: 'application/pdf', metadata: { kind: 'course', uploadedBy: 'u1' } }, 'deadbeef');
+  assert.equal(meta.sourcegridfsid, 'abc');
+  assert.equal(meta.sha256, 'deadbeef');
+  assert.equal(meta.kind, 'course');
+  assert.equal(meta.uploadedby, 'u1');
+});
+test('downloaded target hashing reports bytes and SHA-256', async () => {
+  const data = Buffer.from('Elevar Music Academy');
+  const result = await hashObject(Readable.from([data.subarray(0, 5), data.subarray(5)]));
+  assert.equal(result.bytes, data.length);
+  assert.equal(result.sha256, crypto.createHash('sha256').update(data).digest('hex'));
+});
