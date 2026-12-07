@@ -430,7 +430,8 @@ router.post('/complete', async (req, res) => {
     console.error('[uploads:complete]', err);
     sessions.delete(String(uploadId));
     try { s.stream.abort(); } catch (_) {}
-    if (s.kind === 'course' && s.fileId) await getGridFSBucket().delete(s.fileId).catch(() => {});
+    if (s.storage === 'tigris' && s.fileKey) await removeTigris(s.fileKey).catch(() => {});
+    if (s.storage === 'gridfs' && s.fileId) await getGridFSBucket().delete(s.fileId).catch(() => {});
     res.status(500).json({ error: err.message || 'Could not complete upload' });
   }
 });
@@ -439,7 +440,9 @@ router.post('/abort', (req, res) => {
   const s = owned(req.body && req.body.uploadId, req.user._id);
   if (s) {
     sessions.delete(String(s.id));
-    try { s.stream.abort(); } catch (_) {}
+    try { s.stream.destroy(); } catch (_) {}
+    if (s.storage === 'tigris' && s.fileKey) removeTigris(s.fileKey).catch(() => {});
+    if (s.storage === 'gridfs' && s.fileId) getGridFSBucket().delete(s.fileId).catch(() => {});
   }
   res.json({ ok: true });
 });
@@ -451,8 +454,8 @@ async function courseDownloadUrl(req, res) {
     if (req.user.role === 'student' && (course.level !== req.user.level || course.instrument !== req.user.instrument)) {
       return res.status(403).json({ error: 'This material is not assigned to your level/instrument' });
     }
-    if (!course.fileId) return res.status(404).json({ error: 'The stored file reference is missing' });
-    res.json({ legacy: true, downloadPath: '/api/courses/' + course._id + '/download', fileName: course.fileName });
+    if (!course.fileId && !course.fileKey) return res.status(404).json({ error: 'The stored file reference is missing' });
+    res.json({ legacy: !course.fileKey, storage: course.fileKey ? 'Tigris' : 'GridFS', downloadPath: '/api/courses/' + course._id + '/download', fileName: course.fileName });
   } catch (err) {
     console.error('[courses:download-url]', err);
     res.status(500).json({ error: 'Could not prepare download' });
