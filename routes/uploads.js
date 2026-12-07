@@ -19,7 +19,8 @@ const { pipeline } = require('stream/promises');
 const ffmpegPath = require('ffmpeg-static');
 const sharp = require('sharp');
 const { PDFDocument, StandardFonts, rgb, degrees } = require('pdf-lib');
-const { beginTigrisUpload, downloadTigrisToFile, removeTigris } = require('../storage/file-store');
+const { beginTigrisUpload, removeTigris } = require('../storage/file-store');
+const { uploadFile: uploadTigrisFile, newObjectKey: newTigrisObjectKey } = require('../storage/tigris');
 const { headObject: tigrisHead } = require('../storage/tigris');
 
 const MAX_UPLOAD_BYTES = Number(process.env.MAX_UPLOAD_BYTES || 50 * 1024 ** 3);
@@ -52,7 +53,7 @@ const MAX_WATERMARK_DOCUMENT_BYTES = Number(process.env.MAX_WATERMARK_DOCUMENT_B
 
 // Permanently burns the academy watermark into the video pixels before the
 // course record is created. The original upload is never exposed as a course.
-async function watermarkVideo(originalFileId, originalName, uploadedBy) {
+async function watermarkVideo(originalFileId, originalName, uploadedBy, originalFileKey = null) {
   const bucket = getGridFSBucket();
   const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'elevar-watermark-'));
   const inputPath = path.join(dir, 'source-video');
@@ -61,7 +62,7 @@ async function watermarkVideo(originalFileId, originalName, uploadedBy) {
   let newFileId = null;
   try {
     console.log('[watermark:video:download:start]', String(originalFileId));
-    await pipeline(bucket.openDownloadStream(originalFileId), fs.createWriteStream(inputPath));
+    await pipeline(originalFileKey ? (await require('../storage/tigris').getObject(originalFileKey)).Body : bucket.openDownloadStream(originalFileId), fs.createWriteStream(inputPath));
     console.log('[watermark:video:download:done]', String(originalFileId));
     const svg = Buffer.from(`<svg width="1500" height="110" xmlns="http://www.w3.org/2000/svg"><rect x="0" y="0" width="1500" height="110" rx="12" fill="#111" fill-opacity="0.58"/><text x="1470" y="74" text-anchor="end" font-family="Arial, sans-serif" font-size="48" font-weight="700" fill="#fff">${WATERMARK_TEXT}</text></svg>`);
     await sharp(svg).png().toFile(watermarkPath);
@@ -91,14 +92,18 @@ async function watermarkVideo(originalFileId, originalName, uploadedBy) {
     const outputStat = await fs.promises.stat(outputPath);
     console.log('[watermark:video:upload:start]', String(originalFileId), outputStat.size);
     const filename = path.parse(String(originalName || 'lesson')).name.replace(/[^a-zA-Z0-9._-]/g, '_') + '-watermarked.mp4';
-    const upload = bucket.openUploadStream(filename, {
-      contentType: 'video/mp4',
-      metadata: { uploadedBy: String(uploadedBy), kind: 'course', watermarked: true, watermarkText: WATERMARK_TEXT }
-    });
+    const metadata = { uploadedBy: String(uploadedBy), kind: 'course', watermarked: true, watermarkText: WATERMARK_TEXT };
+    if (originalFileKey) {
+      const fileKey = newTigrisObjectKey('course-materials');
+      await uploadTigrisFile(fileKey, fs.createReadStream(outputPath), 'video/mp4', metadata);
+      console.log('[watermark:video:upload:done]', String(originalFileKey), fileKey);
+      return { fileKey, fileId: null, fileName: filename, fileSize: outputStat.size, contentType: 'video/mp4' };
+    }
+    const upload = bucket.openUploadStream(filename, { contentType: 'video/mp4', metadata });
     newFileId = upload.id;
     await pipeline(fs.createReadStream(outputPath), upload);
     console.log('[watermark:video:upload:done]', String(originalFileId), String(newFileId));
-    return { fileId: newFileId, fileName: filename, fileSize: outputStat.size, contentType: 'video/mp4' };
+    return { fileId: newFileId, fileKey: null, fileName: filename, fileSize: outputStat.size, contentType: 'video/mp4' };
   } catch (err) {
     if (newFileId) await bucket.delete(newFileId).catch(() => {});
     throw err;
@@ -108,14 +113,14 @@ async function watermarkVideo(originalFileId, originalName, uploadedBy) {
 }
 
 
-async function watermarkPdf(originalFileId, originalName, uploadedBy) {
+async function watermarkPdf(originalFileId, originalName, uploadedBy, originalFileKey = null) {
   const bucket = getGridFSBucket();
   const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'elevar-pdfmark-'));
   const inputPath = path.join(dir, 'source.pdf');
   const outputPath = path.join(dir, 'watermarked.pdf');
   let newFileId = null;
   try {
-    await pipeline(bucket.openDownloadStream(originalFileId), fs.createWriteStream(inputPath));
+    await pipeline(originalFileKey ? (await require('../storage/tigris').getObject(originalFileKey)).Body : bucket.openDownloadStream(originalFileId), fs.createWriteStream(inputPath));
     const source = await fs.promises.readFile(inputPath);
     const pdf = await PDFDocument.load(source, { ignoreEncryption: false });
     const font = await pdf.embedFont(StandardFonts.HelveticaBold);
@@ -143,13 +148,16 @@ async function watermarkPdf(originalFileId, originalName, uploadedBy) {
     const bytes = await pdf.save();
     await fs.promises.writeFile(outputPath, bytes);
     const filename = path.parse(String(originalName || 'document.pdf')).name.replace(/[^a-zA-Z0-9._-]/g, '_') + '-watermarked.pdf';
-    const upload = bucket.openUploadStream(filename, {
-      contentType: 'application/pdf',
-      metadata: { uploadedBy: String(uploadedBy), kind: 'course', watermarked: true, watermarkText: WATERMARK_TEXT, watermarkType: 'burned-in-pdf' }
-    });
+    const metadata = { uploadedBy: String(uploadedBy), kind: 'course', watermarked: true, watermarkText: WATERMARK_TEXT, watermarkType: 'burned-in-pdf' };
+    if (originalFileKey) {
+      const fileKey = newTigrisObjectKey('course-materials');
+      await uploadTigrisFile(fileKey, fs.createReadStream(outputPath), 'application/pdf', metadata);
+      return { fileKey, fileId: null, fileName: filename, fileSize: bytes.length, contentType: 'application/pdf' };
+    }
+    const upload = bucket.openUploadStream(filename, { contentType: 'application/pdf', metadata });
     newFileId = upload.id;
     await pipeline(fs.createReadStream(outputPath), upload);
-    return { fileId: newFileId, fileName: filename, fileSize: bytes.length, contentType: 'application/pdf' };
+    return { fileId: newFileId, fileKey: null, fileName: filename, fileSize: bytes.length, contentType: 'application/pdf' };
   } catch (err) {
     if (newFileId) await bucket.delete(newFileId).catch(() => {});
     throw err;
@@ -318,25 +326,21 @@ router.post('/init', async (req, res) => {
       uploadedBy: String(req.user._id), kind,
       ...(examId ? { examId: String(examId), questionId: String(questionId) } : {})
     };
-    // Exam answers and non-watermarked course documents use Tigris. Video/PDF
-    // course assets stay on GridFS until permanent watermark processing is migrated.
-    const useTigris = kind === 'exam-answer' || (kind === 'course' && !isVideoFile(filename, contentTypeValue) && !isPdfFile(filename, contentTypeValue));
-    const tigrisUpload = useTigris
-      ? beginTigrisUpload('exam-answers', contentTypeValue, metadata)
-      : null;
-    const stream = tigrisUpload
-      ? tigrisUpload.stream
-      : getGridFSBucket().openUploadStream(filename, { contentType: contentTypeValue, metadata });
+    // All new files enter Tigris. Video/PDF course assets are watermarked from a
+    // temporary local copy before the original object is replaced.
+    const useTigris = true;
+    const tigrisUpload = beginTigrisUpload(kind === 'exam-answer' ? 'exam-answers' : 'course-materials', contentTypeValue, metadata);
+    const stream = tigrisUpload.stream;
     sessions.set(id, {
-      id, stream, fileId: tigrisUpload ? null : stream.id, fileKey: tigrisUpload ? tigrisUpload.key : null,
-      uploadDone: tigrisUpload ? tigrisUpload.done : null, storage: tigrisUpload ? 'tigris' : 'gridfs', createdBy: String(req.user._id), kind,
+      id, stream, fileId: null, fileKey: tigrisUpload.key,
+      uploadDone: tigrisUpload.done, storage: 'tigris', createdBy: String(req.user._id), kind,
       title, description: description || '', level, instrument,
       examId: examId ? String(examId) : null,
       questionId: questionId ? String(questionId) : null,
       fileName: filename, fileSize: size, contentType: contentTypeValue,
       received: 0, nextPart: 1, createdAt: Date.now()
     });
-    res.status(201).json({ uploadId: id, partSizeHint: CHUNK_BYTES, maxParts: MAX_PARTS, storage: kind === 'exam-answer' ? 'Tigris' : 'MongoDB GridFS' });
+    res.status(201).json({ uploadId: id, partSizeHint: CHUNK_BYTES, maxParts: MAX_PARTS, storage: 'Tigris' });
   } catch (err) {
     console.error('[uploads:init]', err);
     res.status(500).json({ error: err.message || 'Could not start upload' });
@@ -394,18 +398,21 @@ router.post('/complete', async (req, res) => {
     }
 
     const originalUploadedFileId = s.fileId;
+    const originalUploadedFileKey = s.fileKey;
     const uploadMime = String(s.contentType || '').toLowerCase();
     const isPdf = isPdfFile(s.fileName, uploadMime);
     const isVideo = isVideoFile(s.fileName, uploadMime);
     if (isVideo) {
-      const processed = await watermarkVideo(s.fileId, s.fileName, req.user._id);
+      const processed = await watermarkVideo(s.fileId, s.fileName, req.user._id, s.fileKey);
       s.fileId = processed.fileId;
+      s.fileKey = processed.fileKey;
       s.fileName = processed.fileName;
       s.fileSize = processed.fileSize;
       s.contentType = processed.contentType;
     } else if (isPdf) {
-      const processed = await watermarkPdf(s.fileId, s.fileName, req.user._id);
+      const processed = await watermarkPdf(s.fileId, s.fileName, req.user._id, s.fileKey);
       s.fileId = processed.fileId;
+      s.fileKey = processed.fileKey;
       s.fileName = processed.fileName;
       s.fileSize = processed.fileSize;
       s.contentType = processed.contentType;
@@ -418,6 +425,9 @@ router.post('/complete', async (req, res) => {
       uploadedBy: req.user._id,
       trainerId: req.user.role === 'trainer' ? req.user._id : null
     });
+    if ((isVideo || isPdf) && originalUploadedFileKey && s.fileKey !== originalUploadedFileKey) {
+      await removeTigris(originalUploadedFileKey).catch(err => console.error('[uploads:original-cleanup]', err.message));
+    }
     if ((isVideo || isPdf) && originalUploadedFileId) {
       await getGridFSBucket().delete(originalUploadedFileId).catch(err => console.error('[uploads:original-cleanup]', err.message));
     }
