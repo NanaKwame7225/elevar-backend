@@ -9,7 +9,7 @@ const answerSchema = new mongoose.Schema({
   isCorrect: { type: Boolean, default: null },
   pointsAwarded: { type: Number, default: 0 },
 
-  // File answer (GridFS)
+  // File answer (Tigris-first; GridFS retained for legacy records)
   fileId: { type: mongoose.Schema.Types.ObjectId, default: null },
   fileKey: { type: String, default: null },
   contentType: { type: String, default: 'application/octet-stream' },
