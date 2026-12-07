@@ -11,6 +11,7 @@ const Course = require('../models/Course');
 const Exam = require('../models/Exam');
 const { sendSMS, templates } = require('../utils/sms');
 const User = require('../models/User');
+const Submission = require('../models/Submission');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -244,18 +245,21 @@ router.get('/storage-audit', requireRole('manager'), async (req, res) => {
     const db = mongoose.connection.db;
     const filesCollection = db.collection('uploads.files');
     const chunksCollection = db.collection('uploads.chunks');
-    const [databaseStats, fileStats, chunkStats, courseRefs, gridFiles, collectionNames] = await Promise.all([
+    const [databaseStats, fileStats, chunkStats, courseRefs, submissionRefs, gridFiles, collectionNames] = await Promise.all([
       db.command({ dbStats: 1, scale: 1 }),
       db.command({ collStats: 'uploads.files', scale: 1 }).catch(() => null),
       db.command({ collStats: 'uploads.chunks', scale: 1 }).catch(() => null),
       Course.find({ fileId: { $ne: null } }).select('_id fileId title fileName fileSize contentType').lean(),
+      Submission.find({ 'answers.fileId': { $ne: null } }).select('_id studentId examId answers.questionId answers.fileId answers.fileName answers.fileSize').lean(),
       filesCollection.find({}, { projection: { _id: 1, filename: 1, length: 1, contentType: 1, metadata: 1, uploadDate: 1 } }).toArray(),
       db.listCollections({}, { nameOnly: true }).toArray()
     ]);
     const referenced = new Set(courseRefs.map(course => String(course.fileId)));
+    const referencedExamFiles = new Set(submissionRefs.flatMap(submission => (submission.answers || []).filter(answer => answer.fileId).map(answer => String(answer.fileId))));
     const courseFiles = gridFiles.filter(file => file.metadata && file.metadata.kind === 'course');
     const examFiles = gridFiles.filter(file => file.metadata && file.metadata.kind === 'exam-answer');
     const orphanCandidates = courseFiles.filter(file => !referenced.has(String(file._id)));
+    const orphanExamCandidates = examFiles.filter(file => !referencedExamFiles.has(String(file._id)));
     const largestFiles = [...gridFiles].sort((a, b) => Number(b.length || 0) - Number(a.length || 0)).slice(0, 15).map(file => ({
       id: String(file._id),
       filename: file.filename,
@@ -285,6 +289,8 @@ router.get('/storage-audit', requireRole('manager'), async (req, res) => {
         examAnswerFiles: examFiles.length,
         unclassifiedFiles: gridFiles.length - courseFiles.length - examFiles.length,
         courseFileReferences: courseRefs.length,
+        examAnswerFileReferences: submissionRefs.reduce((count, submission) => count + (submission.answers || []).filter(answer => answer.fileId).length, 0),
+        orphanExamAnswerFileCandidates: orphanExamCandidates.map(file => ({ id: String(file._id), filename: file.filename, sizeBytes: Number(file.length || 0), uploadedAt: file.uploadDate || null })),
         orphanCourseFileCandidates: orphanCandidates.map(file => ({ id: String(file._id), filename: file.filename, sizeBytes: Number(file.length || 0), uploadedAt: file.uploadDate || null })),
         largestFiles
       },
