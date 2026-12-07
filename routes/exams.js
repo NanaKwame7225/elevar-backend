@@ -193,6 +193,9 @@ router.get('/submissions/:submissionId/file/:questionId', requireAuth, async (re
   try {
     const submission = await Submission.findById(req.params.submissionId);
     if (!submission) return res.status(404).json({ error: 'Submission not found' });
+    if (!['manager', 'student'].includes(req.user.role)) {
+      return res.status(403).json({ error: 'Not authorized' });
+    }
     if (req.user.role === 'student' && String(submission.studentId) !== String(req.user._id)) {
       return res.status(403).json({ error: 'Not authorized' });
     }
