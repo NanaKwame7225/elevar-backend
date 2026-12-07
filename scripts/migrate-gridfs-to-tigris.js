@@ -10,7 +10,9 @@ const fs = require('fs');
 const { Writable } = require('stream');
 const { pipeline } = require('stream/promises');
 const { Transform } = require('stream');
-const { uploadStream, getObject, headObject } = require('../storage/tigris');
+const { uploadStream, getObject, headObject, isConfigured } = require('../storage/tigris');
+const Course = require('../models/Course');
+const Submission = require('../models/Submission');
 
 function parseArgs(argv) {
   const args = { execute: false, manifest: null };
@@ -67,25 +69,44 @@ async function main() {
     return;
   }
   if (!process.env.MONGO_URI) throw new Error('MONGO_URI is required.');
-  if (args.execute && !process.env.S3_BUCKET) throw new Error('Tigris S3_* environment variables are required for --execute.');
+  if (args.execute && !isConfigured()) throw new Error('All Tigris S3_* environment variables are required for --execute.');
   await mongoose.connect(process.env.MONGO_URI);
   try {
     const db = mongoose.connection.db;
     const bucket = new GridFSBucket(db, { bucketName: 'uploads' });
     const files = await db.collection('uploads.files').find({}).sort({ uploadDate: 1 }).toArray();
+    const [courseRefs, submissions] = await Promise.all([
+      Course.find({ fileId: { $ne: null } }).select('_id fileId title fileName').lean(),
+      Submission.find({ 'answers.fileId': { $ne: null } }).select('_id examId studentId answers.questionId answers.fileId answers.fileName').lean()
+    ]);
+    const referenceMap = new Map();
+    for (const course of courseRefs) {
+      const id = String(course.fileId);
+      if (!referenceMap.has(id)) referenceMap.set(id, []);
+      referenceMap.get(id).push({ type: 'course', recordId: String(course._id), title: course.title || null, fileName: course.fileName || null });
+    }
+    for (const submission of submissions) for (const answer of (submission.answers || [])) {
+      if (!answer.fileId) continue;
+      const id = String(answer.fileId);
+      if (!referenceMap.has(id)) referenceMap.set(id, []);
+      referenceMap.get(id).push({ type: 'exam-answer', submissionId: String(submission._id), examId: String(submission.examId), studentId: String(submission.studentId), questionId: String(answer.questionId), fileName: answer.fileName || null });
+    }
     const report = {
       mode: args.execute ? 'copy-and-verify' : 'dry-run',
       generatedAt: new Date().toISOString(),
       source: 'MongoDB GridFS bucket uploads',
       targetBucket: args.execute ? process.env.S3_BUCKET : '(not contacted in dry-run)',
-      totals: { scanned: files.length, sourceBytes: 0, copied: 0, alreadyVerified: 0, failed: 0 },
+      totals: { scanned: files.length, sourceBytes: 0, copied: 0, alreadyVerified: 0, failed: 0, courseReferences: courseRefs.length, examAnswerReferences: referenceMap.size ? [...referenceMap.values()].flat().filter(ref => ref.type === 'exam-answer').length : 0, unreferencedGridFsFiles: 0 },
+      referenceMap: Object.fromEntries([...referenceMap.entries()].map(([id, refs]) => [id, { targetKey: targetKey(id), references: refs }])),
       records: [],
       safety: { sourceGridFSDeleted: false, databaseReferencesChanged: false, productionCutoverPerformed: false }
     };
     for (const file of files) {
       const id = String(file._id);
       const key = targetKey(id);
-      const row = { gridfsId: id, filename: file.filename, bytes: Number(file.length || 0), key, status: 'pending' };
+      const refs = referenceMap.get(id) || [];
+      const row = { gridfsId: id, filename: file.filename, bytes: Number(file.length || 0), key, referenceCount: refs.length, references: refs, status: 'pending' };
+      if (!refs.length) report.totals.unreferencedGridFsFiles++;
       try {
         const sourceHash = await hashGridFile(bucket, file._id);
         row.bytes = sourceHash.bytes;
