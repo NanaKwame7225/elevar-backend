@@ -1,0 +1,139 @@
+#!/usr/bin/env node
+// Safe GridFS -> Tigris copier. Dry-run by default.
+// --execute copies and verifies objects, but NEVER updates MongoDB references
+// and NEVER deletes source GridFS data.
+require('dotenv').config();
+const mongoose = require('mongoose');
+const { GridFSBucket } = require('mongodb');
+const crypto = require('crypto');
+const fs = require('fs');
+const { Writable } = require('stream');
+const { pipeline } = require('stream/promises');
+const { Transform } = require('stream');
+const { uploadStream, getObject, headObject } = require('../storage/tigris');
+
+function parseArgs(argv) {
+  const args = { execute: false, manifest: null };
+  for (const arg of argv) {
+    if (arg === '--execute') args.execute = true;
+    else if (arg.startsWith('--manifest=')) args.manifest = arg.slice('--manifest='.length);
+    else if (arg === '--help' || arg === '-h') args.help = true;
+    else throw new Error('Unknown argument: ' + arg);
+  }
+  return args;
+}
+function targetKey(id) { return 'legacy-gridfs/' + String(id); }
+function sha256Transform(state) {
+  return new Transform({
+    transform(chunk, enc, callback) {
+      state.hash.update(chunk);
+      state.bytes += chunk.length;
+      callback(null, chunk);
+    }
+  });
+}
+async function hashGridFile(bucket, id) {
+  const state = { hash: crypto.createHash('sha256'), bytes: 0 };
+  const sink = new Writable({ write(_chunk, _enc, cb) { cb(); } });
+  await pipeline(bucket.openDownloadStream(id), sha256Transform(state), sink);
+  return { sha256: state.hash.digest('hex'), bytes: state.bytes };
+}
+async function hashObject(body) {
+  const hash = crypto.createHash('sha256');
+  let bytes = 0;
+  for await (const chunk of body) { hash.update(chunk); bytes += chunk.length; }
+  return { sha256: hash.digest('hex'), bytes };
+}
+function safeMetadata(file, checksum) {
+  const source = file.metadata || {};
+  const metadata = {
+    migration: 'gridfs-v1',
+    sourcegridfsid: String(file._id),
+    sha256: checksum,
+    sourcefilename: String(file.filename || 'unnamed').slice(0, 200),
+    sourcecontenttype: String(file.contentType || 'application/octet-stream').slice(0, 160)
+  };
+  if (source.kind) metadata.kind = String(source.kind).slice(0, 80);
+  if (source.uploadedBy) metadata.uploadedby = String(source.uploadedBy).slice(0, 120);
+  if (source.examId) metadata.examid = String(source.examId).slice(0, 120);
+  if (source.questionId) metadata.questionid = String(source.questionId).slice(0, 120);
+  return metadata;
+}
+async function main() {
+  const args = parseArgs(process.argv.slice(2));
+  if (args.help) {
+    console.log('Usage: node scripts/migrate-gridfs-to-tigris.js [--execute] [--manifest=/path/file.json]');
+    console.log('Default is read-only dry-run. --execute copies and verifies; source GridFS and DB references remain untouched.');
+    return;
+  }
+  if (!process.env.MONGO_URI) throw new Error('MONGO_URI is required.');
+  if (args.execute && !process.env.S3_BUCKET) throw new Error('Tigris S3_* environment variables are required for --execute.');
+  await mongoose.connect(process.env.MONGO_URI);
+  try {
+    const db = mongoose.connection.db;
+    const bucket = new GridFSBucket(db, { bucketName: 'uploads' });
+    const files = await db.collection('uploads.files').find({}).sort({ uploadDate: 1 }).toArray();
+    const report = {
+      mode: args.execute ? 'copy-and-verify' : 'dry-run',
+      generatedAt: new Date().toISOString(),
+      source: 'MongoDB GridFS bucket uploads',
+      targetBucket: args.execute ? process.env.S3_BUCKET : '(not contacted in dry-run)',
+      totals: { scanned: files.length, sourceBytes: 0, copied: 0, alreadyVerified: 0, failed: 0 },
+      records: [],
+      safety: { sourceGridFSDeleted: false, databaseReferencesChanged: false, productionCutoverPerformed: false }
+    };
+    for (const file of files) {
+      const id = String(file._id);
+      const key = targetKey(id);
+      const row = { gridfsId: id, filename: file.filename, bytes: Number(file.length || 0), key, status: 'pending' };
+      try {
+        const sourceHash = await hashGridFile(bucket, file._id);
+        row.bytes = sourceHash.bytes;
+        row.sha256 = sourceHash.sha256;
+        report.totals.sourceBytes += sourceHash.bytes;
+        if (!args.execute) {
+          row.status = 'dry-run-hashed';
+          report.records.push(row);
+          continue;
+        }
+        let existing = null;
+        try { existing = await headObject(key); } catch (err) {
+          const code = err && (err.name || err.Code || err.$metadata && err.$metadata.httpStatusCode);
+          if (code !== 'NotFound' && code !== 'NoSuchKey' && code !== 404) throw err;
+        }
+        if (existing) {
+          const meta = existing.Metadata || {};
+          if (Number(existing.ContentLength) !== sourceHash.bytes || meta.sha256 !== sourceHash.sha256) {
+            throw new Error('Target key already exists but checksum/size does not match; refusing to overwrite.');
+          }
+          row.status = 'already-verified';
+          report.totals.alreadyVerified++;
+          report.records.push(row);
+          continue;
+        }
+        await uploadStream(key, bucket.openDownloadStream(file._id), file.contentType || 'application/octet-stream', safeMetadata(file, sourceHash.sha256));
+        const targetHead = await headObject(key);
+        if (Number(targetHead.ContentLength) !== sourceHash.bytes) throw new Error('Uploaded object size verification failed.');
+        const target = await getObject(key);
+        const targetHash = await hashObject(target.Body);
+        if (targetHash.bytes !== sourceHash.bytes || targetHash.sha256 !== sourceHash.sha256) {
+          throw new Error('Downloaded target checksum verification failed.');
+        }
+        row.status = 'copied-and-verified';
+        report.totals.copied++;
+      } catch (err) {
+        row.status = 'failed';
+        row.error = String(err && err.message || err);
+        report.totals.failed++;
+      }
+      report.records.push(row);
+    }
+    if (args.manifest) fs.writeFileSync(args.manifest, JSON.stringify(report, null, 2), { flag: 'wx' });
+    console.log(JSON.stringify(report, null, 2));
+    if (report.totals.failed) process.exitCode = 2;
+  } finally {
+    await mongoose.disconnect();
+  }
+}
+if (require.main === module) main().catch(err => { console.error('[gridfs-tigris-migration]', err.message); process.exitCode = 1; });
+module.exports = { parseArgs, targetKey, safeMetadata, hashObject };
