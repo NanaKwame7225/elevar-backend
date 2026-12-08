@@ -15,6 +15,7 @@ const User = require('../models/User');
 const Exam = require('../models/Exam');
 const Course = require('../models/Course');
 const Submission = require('../models/Submission');
+const UploadSession = require('../models/UploadSession');
 const { uploadsRouter } = require('../routes/uploads');
 const coursesRouter = require('../routes/courses');
 const examsRouter = require('../routes/exams');
@@ -161,6 +162,27 @@ test('authenticated upload API integration checks', { skip: !process.env.MONGO_U
       createdSubmissions.push(submission._id);
       const denied = await request('/api/exams/submissions/' + submission._id + '/file/' + exam.questions[0]._id, otherStudent);
       assert.equal(denied.status, 403);
+    });
+
+    await t.test('upload progress is durable across a database reconnect', async () => {
+      const owner = await makeUser();
+      const sessionId = 'restart-' + new mongoose.Types.ObjectId();
+      await UploadSession.create({
+        _id: sessionId, ownerId: owner._id, storageUploadId: 'multipart-test-id',
+        fileKey: 'course-materials/restart-test', sourceFileKey: 'course-materials/restart-test',
+        kind: 'course', title: 'Restart persistence', level: 'Beginner', instrument: 'Piano',
+        fileName: 'lesson.bin', fileSize: 12, contentType: 'application/octet-stream',
+        received: 12, nextPart: 2, parts: [{ PartNumber: 1, ETag: '"persisted-etag"', Size: 12 }],
+        lastActivityAt: new Date()
+      });
+      await mongoose.disconnect();
+      await mongoose.connect(process.env.MONGO_URI);
+      const restored = await UploadSession.findById(sessionId);
+      assert.ok(restored);
+      assert.equal(restored.received, 12);
+      assert.equal(restored.nextPart, 2);
+      assert.equal(restored.parts[0].ETag, '"persisted-etag"');
+      await UploadSession.deleteOne({ _id: sessionId });
     });
 
     await t.test('validates declared file size before starting remote storage', async () => {
