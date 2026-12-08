@@ -5,7 +5,7 @@ const mongoose = require('mongoose');
 const jwt = require('jsonwebtoken');
 const express = require('express');
 const {
-  S3Client, CreateBucketCommand, DeleteObjectCommand
+  S3Client, DeleteObjectCommand
 } = require('@aws-sdk/client-s3');
 
 process.env.JWT_CURRENT_SECRET = 'elevar-e2e-test-secret';
@@ -37,10 +37,10 @@ test('Tigris-compatible S3 application flow: course upload/preview/download and 
   });
   await mongoose.connect(process.env.MONGO_URI);
   try {
-    try { await s3.send(new CreateBucketCommand({ Bucket: process.env.S3_BUCKET })); }
-    catch (err) {
-      if (!['BucketAlreadyOwnedByYou', 'BucketAlreadyExists'].includes(err.name)) throw err;
-    }
+    // Tigris buckets are provisioned in the dashboard; test credentials may be
+    // scoped to an existing bucket and intentionally cannot call CreateBucket.
+    // The workflow targets the existing academy bucket and deletes only objects
+    // created by this test (randomized keys recorded in objectKeys).
 
     const app = express();
     app.use(express.json());
