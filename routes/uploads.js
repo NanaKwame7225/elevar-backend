@@ -49,7 +49,7 @@ async function cleanupUploadSession(s, reason = 'cleanup') {
 }
 function owned(id, userId) {
   const s = sessions.get(String(id));
-  if (!s || s.createdBy !== String(userId) || s.completing) return null;
+  if (!s || s.createdBy !== String(userId)) return null;
   if (Date.now() - s.createdAt > 6 * 60 * 60 * 1000) {
     sessions.delete(String(id));
     cleanupUploadSession(s, 'expired').catch(err => console.error('[uploads:expiry-cleanup]', err));
@@ -376,6 +376,7 @@ router.post('/part-url', (req, res) => {
   const s = owned(uploadId, req.user._id);
   const part = Number(partNumber);
   if (!s) return res.status(404).json({ error: 'Upload session not found' });
+  if (s.completing) return res.status(409).json({ error: 'This upload is already being completed.' });
   if (s.chunkInProgress) return res.status(409).json({ error: 'The previous chunk is still being saved.' });
   if (!Number.isInteger(part) || part !== s.nextPart || part > MAX_PARTS) return res.status(400).json({ error: 'Chunks must be uploaded in order' });
   res.json({ url: '/uploads/chunk?uploadId=' + encodeURIComponent(uploadId) + '&partNumber=' + part });
@@ -385,6 +386,7 @@ router.put('/chunk', express.raw({ type: 'application/octet-stream', limit: '9mb
   const s = owned(req.query.uploadId, req.user._id);
   const part = Number(req.query.partNumber);
   if (!s) return res.status(404).json({ error: 'Upload session not found' });
+  if (s.completing) return res.status(409).json({ error: 'This upload is already being completed.' });
   if (s.chunkInProgress) return res.status(409).json({ error: 'Another chunk is still being saved.' });
   if (!Buffer.isBuffer(req.body) || req.body.length < 1 || req.body.length > CHUNK_BYTES) return res.status(400).json({ error: 'Each chunk must be between 1 byte and 8 MiB.' });
   if (!Number.isInteger(part) || part !== s.nextPart || part > MAX_PARTS) return res.status(409).json({ error: 'Chunk is out of sequence.' });
@@ -405,8 +407,11 @@ router.put('/chunk', express.raw({ type: 'application/octet-stream', limit: '9mb
       const onError = err => {
         if (settled) return;
         settled = true;
+        s.stream.removeListener('drain', onDrain);
+        s.stream.removeListener('error', onError);
         reject(err);
       };
+      const onDrain = () => { drainDone = true; finish(); };
       s.stream.once('error', onError);
       const accepted = s.stream.write(req.body, err => {
         if (err) return onError(err);
@@ -415,7 +420,7 @@ router.put('/chunk', express.raw({ type: 'application/octet-stream', limit: '9mb
       });
       if (!accepted) {
         drainDone = false;
-        s.stream.once('drain', () => { drainDone = true; finish(); });
+        s.stream.once('drain', onDrain);
       }
     });
     s.received += req.body.length;
@@ -439,7 +444,7 @@ router.post('/complete', async (req, res) => {
   if (s.completing) return res.status(409).json({ error: 'This upload is already being completed.' });
   try {
     if (s.received !== s.fileSize) return res.status(400).json({ error: 'Upload incomplete: received ' + s.received + ' of ' + s.fileSize + ' bytes.' });
-    if (!Array.isArray(parts) || parts.length !== s.nextPart - 1 || parts.some((p, i) => Number(p.PartNumber) !== i + 1)) {
+    if (!Array.isArray(parts) || parts.length !== s.nextPart - 1 || parts.some((p, i) => !p || Number(p.PartNumber) !== i + 1)) {
       return res.status(400).json({ error: 'Invalid upload manifest' });
     }
     s.completing = true;
