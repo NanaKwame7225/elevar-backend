@@ -30,12 +30,29 @@ const MAX_PARTS = Math.ceil(MAX_UPLOAD_BYTES / CHUNK_BYTES);
 const sessions = new Map();
 
 function safeName(v) { const slash = String.fromCharCode(92); return String(v || 'download').replaceAll('/', '_').replaceAll(slash, '_').replaceAll(String.fromCharCode(10), '_').replaceAll(String.fromCharCode(13), '_').replaceAll('"', '_').slice(0, 240); }
+async function cleanupUploadSession(s, reason = 'cleanup') {
+  if (!s) return;
+  try { if (s.stream && !s.stream.destroyed) s.stream.destroy(); } catch (_) {}
+  // Wait for the S3 multipart helper to stop before deleting the final object;
+  // otherwise a late completion could recreate an object after cleanup.
+  if (s.uploadDone && typeof s.uploadDone.then === 'function') await s.uploadDone.catch(() => {});
+  if (s.storage === 'tigris') {
+    const keys = [...new Set([s.fileKey, s.originalFileKey].filter(Boolean))];
+    await Promise.all(keys.map(key => removeTigris(key).catch(err => {
+      console.error('[uploads:cleanup]', reason, key, err.message);
+    })));
+  } else if (s.storage === 'gridfs' && s.fileId) {
+    await getGridFSBucket().delete(s.fileId).catch(err => {
+      console.error('[uploads:cleanup]', reason, String(s.fileId), err.message);
+    });
+  }
+}
 function owned(id, userId) {
   const s = sessions.get(String(id));
   if (!s || s.createdBy !== String(userId)) return null;
   if (Date.now() - s.createdAt > 6 * 60 * 60 * 1000) {
     sessions.delete(String(id));
-    try { s.stream.abort(); } catch (_) {}
+    cleanupUploadSession(s, 'expired').catch(err => console.error('[uploads:expiry-cleanup]', err));
     return null;
   }
   return s;
@@ -371,7 +388,33 @@ router.put('/chunk', express.raw({ type: 'application/octet-stream', limit: '9mb
   if (!Number.isInteger(part) || part !== s.nextPart || part > MAX_PARTS) return res.status(409).json({ error: 'Chunk is out of sequence.' });
   if (s.received + req.body.length > s.fileSize) return res.status(413).json({ error: 'Uploaded data exceeds the declared file size.' });
   try {
-    await new Promise((resolve, reject) => s.stream.write(req.body, err => err ? reject(err) : resolve()));
+    await new Promise((resolve, reject) => {
+      let callbackDone = false;
+      let drainDone = true;
+      let settled = false;
+      const finish = () => {
+        if (!settled && callbackDone && drainDone) {
+          settled = true;
+          s.stream.removeListener('error', onError);
+          resolve();
+        }
+      };
+      const onError = err => {
+        if (settled) return;
+        settled = true;
+        reject(err);
+      };
+      s.stream.once('error', onError);
+      const accepted = s.stream.write(req.body, err => {
+        if (err) return onError(err);
+        callbackDone = true;
+        finish();
+      });
+      if (!accepted) {
+        drainDone = false;
+        s.stream.once('drain', () => { drainDone = true; finish(); });
+      }
+    });
     s.received += req.body.length;
     s.nextPart += 1;
     res.json({ ok: true, partNumber: part, bytesReceived: s.received });
@@ -447,21 +490,16 @@ router.post('/complete', async (req, res) => {
   } catch (err) {
     console.error('[uploads:complete]', err);
     sessions.delete(String(uploadId));
-    try { s.stream.abort(); } catch (_) {}
-    if (s.storage === 'tigris' && s.fileKey) await removeTigris(s.fileKey).catch(() => {});
-    if (s.storage === 'tigris' && s.originalFileKey && s.originalFileKey !== s.fileKey) await removeTigris(s.originalFileKey).catch(() => {});
-    if (s.storage === 'gridfs' && s.fileId) await getGridFSBucket().delete(s.fileId).catch(() => {});
+    await cleanupUploadSession(s, 'completion-failed');
     res.status(500).json({ error: err.message || 'Could not complete upload' });
   }
 });
 
-router.post('/abort', (req, res) => {
+router.post('/abort', async (req, res) => {
   const s = owned(req.body && req.body.uploadId, req.user._id);
   if (s) {
     sessions.delete(String(s.id));
-    try { s.stream.destroy(); } catch (_) {}
-    if (s.storage === 'tigris' && s.fileKey) removeTigris(s.fileKey).catch(() => {});
-    if (s.storage === 'gridfs' && s.fileId) getGridFSBucket().delete(s.fileId).catch(() => {});
+    await cleanupUploadSession(s, 'user-abort');
   }
   res.json({ ok: true });
 });
