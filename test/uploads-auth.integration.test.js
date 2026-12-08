@@ -34,6 +34,7 @@ test('authenticated upload API integration checks', { skip: !process.env.MONGO_U
   const createdExams = [];
   const createdCourses = [];
   const createdSubmissions = [];
+  const createdUploadSessions = [];
 
   async function makeUser(overrides = {}) {
     const user = await User.create({
@@ -164,6 +165,34 @@ test('authenticated upload API integration checks', { skip: !process.env.MONGO_U
       assert.equal(denied.status, 403);
     });
 
+    await t.test('completed course uploads return the same course on a retry', async () => {
+      const manager = await makeUser({ role: 'manager' });
+      const uploadSessionId = 'course-retry-' + new mongoose.Types.ObjectId();
+      const course = await Course.create({
+        uploadSessionId, title: 'Retry-safe course', description: '', level: 'Beginner', instrument: 'Piano',
+        fileKey: 'course-materials/retry-safe', fileName: 'lesson.pdf',
+        fileSize: 20, contentType: 'application/pdf', fileType: 'application/pdf',
+        uploadedBy: manager._id
+      });
+      createdCourses.push(course._id);
+      await UploadSession.create({
+        _id: uploadSessionId, ownerId: manager._id, status: 'completed',
+        storageUploadId: 'completed-multipart-id', fileKey: course.fileKey,
+        sourceFileKey: course.fileKey, courseId: course._id, kind: 'course',
+        title: course.title, level: course.level, instrument: course.instrument,
+        fileName: course.fileName, fileSize: course.fileSize, contentType: course.contentType,
+        received: course.fileSize, nextPart: 2, parts: [{ PartNumber: 1, ETag: '"course-etag"', Size: course.fileSize }],
+        lastActivityAt: new Date()
+      });
+      createdUploadSessions.push(uploadSessionId);
+      const status = await request('/uploads/status/' + uploadSessionId, manager);
+      assert.equal(status.status, 200);
+      assert.equal(status.body.status, 'completed');
+      const retried = await post('/uploads/complete', { uploadId: uploadSessionId, parts: [] }, manager);
+      assert.equal(retried.status, 200);
+      assert.equal(String(retried.body.course._id), String(course._id));
+    });
+
     await t.test('upload progress is durable across a database reconnect', async () => {
       const owner = await makeUser();
       const sessionId = 'restart-' + new mongoose.Types.ObjectId();
@@ -202,7 +231,8 @@ test('authenticated upload API integration checks', { skip: !process.env.MONGO_U
       User.deleteMany({ _id: { $in: createdUsers } }),
       Exam.deleteMany({ _id: { $in: createdExams } }),
       Course.deleteMany({ _id: { $in: createdCourses } }),
-      Submission.deleteMany({ _id: { $in: createdSubmissions } })
+      Submission.deleteMany({ _id: { $in: createdSubmissions } }),
+      UploadSession.deleteMany({ _id: { $in: createdUploadSessions } })
     ]);
     await new Promise(resolve => server.close(resolve));
     await mongoose.disconnect();
