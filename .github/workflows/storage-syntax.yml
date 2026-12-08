@@ -66,4 +66,4 @@ jobs:
           echo 'S3Mock did not become ready' >&2
           exit 1
       - name: Storage migration and authenticated API tests
-        run: node --test test/storage-migration.test.js test/upload-session.test.js test/uploads-auth.integration.test.js test/tigris-multipart.test.js test/uploads-tigris.integration.test.js
+        run: node --test test/storage-migration.test.js test/upload-session.test.js test/uploads-auth.integration.test.js test/tigris-multipart.test.js test/uploads-tigris.integration.test.js test/migration-dry-run.integration.test.js
