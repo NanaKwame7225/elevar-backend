@@ -31,12 +31,12 @@ const MAX_UPLOAD_BYTES = Number(process.env.MAX_UPLOAD_BYTES || 50 * 1024 ** 3);
 const CHUNK_BYTES = 8 * 1024 * 1024;
 const MAX_PARTS = Math.ceil(MAX_UPLOAD_BYTES / CHUNK_BYTES);
 const SESSION_TTL_MS = 6 * 60 * 60 * 1000;
-const CHUNK_LOCK_MS = 2 * 60 * 1000;
+const CHUNK_LOCK_MS = 10 * 60 * 1000;
 const MIN_MULTIPART_PART_BYTES = 5 * 1024 * 1024;
 const sessionSweepTimer = setInterval(async () => {
   try {
     const cutoff = new Date(Date.now() - SESSION_TTL_MS);
-    const expired = await UploadSession.find({ status: { $in: ['active', 'completed'] }, lastActivityAt: { $lt: cutoff } }).limit(100);
+    const expired = await UploadSession.find({ status: { $in: ['active', 'completed'] }, lastActivityAt: { $lt: cutoff }, $or: [{ chunkLockUntil: null }, { chunkLockUntil: { $lte: new Date() } }] }).limit(100);
     for (const session of expired) await cleanupUploadSession(session, 'expired');
   } catch (err) {
     console.error('[uploads:expiry-sweep]', err.message);
@@ -489,6 +489,8 @@ router.post('/complete', async (req, res) => {
 
     const existingCourse = await Course.findOne({ uploadSessionId: String(s._id) });
     if (existingCourse) {
+      const originalKey = s.sourceFileKey || s.fileKey;
+      if (originalKey && originalKey !== existingCourse.fileKey) await removeTigris(originalKey).catch(err => console.error('[uploads:original-cleanup-retry]', err.message));
       await UploadSession.deleteOne({ _id: s._id });
       return res.json({ ok: true, course: existingCourse });
     }
@@ -532,6 +534,7 @@ router.post('/abort', async (req, res) => {
   try {
     const s = await findOwnedSession(req.body && req.body.uploadId, req.user._id);
     if (s && s.status !== 'active') return res.status(409).json({ error: 'This upload is already being completed or has completed.' });
+    if (s && s.chunkLockUntil && new Date(s.chunkLockUntil).getTime() > Date.now()) return res.status(409).json({ error: 'Wait for the current chunk to finish before aborting the upload.' });
     if (s) await cleanupUploadSession(s, 'user-abort');
     res.json({ ok: true });
   } catch (err) {
