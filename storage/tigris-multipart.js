@@ -37,11 +37,16 @@ async function listAllParts(key, uploadId) {
   } while (marker !== undefined);
   return parts.sort((a, b) => a.PartNumber - b.PartNumber);
 }
+function validateListedParts(parts, expectedParts) {
+  return Array.isArray(parts) && Array.isArray(expectedParts) &&
+    parts.length > 0 && parts.length === expectedParts.length &&
+    parts.every((part, index) => part.PartNumber === index + 1 &&
+      Boolean(part.ETag) && part.ETag === expectedParts[index].ETag &&
+      part.Size === Number(expectedParts[index].Size));
+}
 async function completeMultipart(key, uploadId, expectedParts) {
   const parts = await listAllParts(key, uploadId);
-  if (!parts.length || parts.length !== expectedParts.length ||
-      parts.some((part, index) => part.PartNumber !== index + 1 || !part.ETag ||
-        part.ETag !== expectedParts[index].ETag || part.Size !== Number(expectedParts[index].Size))) {
+  if (!validateListedParts(parts, expectedParts)) {
     throw new Error('Tigris multipart parts are incomplete or out of sequence.');
   }
   return getClient().send(new CompleteMultipartUploadCommand({
@@ -57,4 +62,4 @@ async function abortMultipart(key, uploadId) {
     if (!['NoSuchUpload', 'NotFound'].includes(err && err.name)) throw err;
   }
 }
-module.exports = { createMultipart, uploadPart, listAllParts, completeMultipart, abortMultipart };
+module.exports = { createMultipart, uploadPart, listAllParts, validateListedParts, completeMultipart, abortMultipart };
