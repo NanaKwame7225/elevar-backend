@@ -1,0 +1,128 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const http = require('node:http');
+
+process.env.JWT_CURRENT_SECRET = 'elevar-integration-test-secret';
+process.env.S3_ENDPOINT = 'https://example.invalid';
+process.env.S3_BUCKET = 'elevar-test-bucket';
+process.env.S3_ACCESS_KEY_ID = 'test-access';
+process.env.S3_SECRET_ACCESS_KEY = 'test-secret';
+
+const mongoose = require('mongoose');
+const jwt = require('jsonwebtoken');
+const express = require('express');
+const User = require('../models/User');
+const Exam = require('../models/Exam');
+const { uploadsRouter } = require('../routes/uploads');
+
+test('authenticated upload API integration checks', { skip: !process.env.MONGO_URI }, async t => {
+  await mongoose.connect(process.env.MONGO_URI);
+  const app = express();
+  app.use(express.json());
+  app.use('/uploads', uploadsRouter);
+  const server = http.createServer(app);
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const base = 'http://127.0.0.1:' + server.address().port;
+  const createdUsers = [];
+  const createdExams = [];
+
+  async function makeUser(overrides = {}) {
+    const user = await User.create({
+      name: 'Integration User',
+      email: 'integration-' + new mongoose.Types.ObjectId() + '@example.test',
+      phone: '0000000000', password: 'not-a-real-password',
+      role: 'student', status: 'approved', level: 'Beginner', instrument: 'Piano',
+      ...overrides
+    });
+    createdUsers.push(user._id);
+    return user;
+  }
+  function token(user) {
+    return jwt.sign({ id: String(user._id) }, process.env.JWT_CURRENT_SECRET, { expiresIn: '5m' });
+  }
+  async function post(path, body, user) {
+    const headers = { 'content-type': 'application/json' };
+    if (user) headers.authorization = 'Bearer ' + token(user);
+    const response = await fetch(base + path, { method: 'POST', headers, body: JSON.stringify(body || {}) });
+    return { status: response.status, body: await response.json() };
+  }
+
+  try {
+    await t.test('rejects unauthenticated upload initialization', async () => {
+      const result = await post('/uploads/init', { fileName: 'x.pdf', fileSize: 10 });
+      assert.equal(result.status, 401);
+    });
+
+    await t.test('rejects pending accounts before upload processing', async () => {
+      const pending = await makeUser({ status: 'pending' });
+      const result = await post('/uploads/init', { fileName: 'x.pdf', fileSize: 10 }, pending);
+      assert.equal(result.status, 403);
+    });
+
+    await t.test('prevents students from creating course uploads', async () => {
+      const student = await makeUser();
+      const result = await post('/uploads/init', {
+        kind: 'course', title: 'Unauthorized', level: 'Beginner',
+        instrument: 'Piano', fileName: 'lesson.pdf', fileSize: 100
+      }, student);
+      assert.equal(result.status, 403);
+    });
+
+    await t.test('restricts trainers to their assigned instrument', async () => {
+      const trainer = await makeUser({ role: 'trainer', instrument: 'Guitar' });
+      const result = await post('/uploads/init', {
+        kind: 'course', title: 'Wrong instrument', level: 'Beginner',
+        instrument: 'Piano', fileName: 'lesson.pdf', fileSize: 100
+      }, trainer);
+      assert.equal(result.status, 403);
+    });
+
+    await t.test('rejects an exam outside the student assigned level and instrument', async () => {
+      const manager = await makeUser({ role: 'manager' });
+      const student = await makeUser();
+      const exam = await Exam.create({
+        title: 'Wrong assignment', level: 'Advanced', instrument: 'Violin',
+        questions: [{ type: 'file', question: 'Upload performance' }],
+        createdBy: manager._id
+      });
+      createdExams.push(exam._id);
+      const result = await post('/uploads/init', {
+        kind: 'exam-answer', examId: String(exam._id),
+        questionId: String(exam.questions[0]._id), fileName: 'answer.mp3', fileSize: 100
+      }, student);
+      assert.equal(result.status, 404);
+    });
+
+    await t.test('rejects non-file questions as exam upload targets', async () => {
+      const manager = await makeUser({ role: 'manager' });
+      const student = await makeUser();
+      const exam = await Exam.create({
+        title: 'MCQ exam', level: 'Beginner', instrument: 'Piano',
+        questions: [{ type: 'mcq', question: 'Choose a note', options: ['A', 'B'] }],
+        createdBy: manager._id
+      });
+      createdExams.push(exam._id);
+      const result = await post('/uploads/init', {
+        kind: 'exam-answer', examId: String(exam._id),
+        questionId: String(exam.questions[0]._id), fileName: 'answer.mp3', fileSize: 100
+      }, student);
+      assert.equal(result.status, 400);
+    });
+
+    await t.test('validates declared file size before starting remote storage', async () => {
+      const manager = await makeUser({ role: 'manager' });
+      const result = await post('/uploads/init', {
+        kind: 'course', title: 'Invalid size', level: 'Beginner',
+        instrument: 'Piano', fileName: 'lesson.pdf', fileSize: 0
+      }, manager);
+      assert.equal(result.status, 400);
+    });
+  } finally {
+    await Promise.all([
+      User.deleteMany({ _id: { $in: createdUsers } }),
+      Exam.deleteMany({ _id: { $in: createdExams } })
+    ]);
+    await new Promise(resolve => server.close(resolve));
+    await mongoose.disconnect();
+  }
+});
