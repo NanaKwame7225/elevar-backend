@@ -62,7 +62,7 @@ function owned(id, userId) {
 function sweepExpiredSessions() {
   const now = Date.now();
   for (const [id, session] of sessions.entries()) {
-    if (now - (session.lastActivityAt || session.createdAt) > SESSION_TTL_MS) {
+    if (!session.completing && now - (session.lastActivityAt || session.createdAt) > SESSION_TTL_MS) {
       sessions.delete(id);
       cleanupUploadSession(session, 'expired').catch(err => console.error('[uploads:expiry-cleanup]', err));
     }
@@ -495,6 +495,7 @@ router.post('/complete', async (req, res) => {
 
 router.post('/abort', async (req, res) => {
   const s = owned(req.body && req.body.uploadId, req.user._id);
+  if (s && s.completing) return res.status(409).json({ error: 'This upload is already being completed and cannot be cancelled now.' });
   if (s) {
     sessions.delete(String(s.id));
     await cleanupUploadSession(s, 'user-abort');
