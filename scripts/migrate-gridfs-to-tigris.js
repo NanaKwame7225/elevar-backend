@@ -15,13 +15,17 @@ const Course = require('../models/Course');
 const Submission = require('../models/Submission');
 
 function parseArgs(argv) {
-  const args = { execute: false, manifest: null };
+  const args = { execute: false, manifest: null, maxFiles: 10000, maxBytes: 100 * 1024 ** 3 };
   for (const arg of argv) {
     if (arg === '--execute') args.execute = true;
     else if (arg.startsWith('--manifest=')) args.manifest = arg.slice('--manifest='.length);
+    else if (arg.startsWith('--max-files=')) args.maxFiles = Number(arg.slice('--max-files='.length));
+    else if (arg.startsWith('--max-bytes=')) args.maxBytes = Number(arg.slice('--max-bytes='.length));
     else if (arg === '--help' || arg === '-h') args.help = true;
     else throw new Error('Unknown argument: ' + arg);
   }
+  if (!Number.isSafeInteger(args.maxFiles) || args.maxFiles < 1) throw new Error('--max-files must be a positive safe integer.');
+  if (!Number.isSafeInteger(args.maxBytes) || args.maxBytes < 1) throw new Error('--max-bytes must be a positive safe integer.');
   return args;
 }
 function targetKey(id) { return 'legacy-gridfs/' + String(id); }
@@ -71,8 +75,8 @@ function safeMetadata(file, checksum) {
 async function main() {
   const args = parseArgs(process.argv.slice(2));
   if (args.help) {
-    console.log('Usage: node scripts/migrate-gridfs-to-tigris.js [--execute] [--manifest=/path/file.json]');
-    console.log('Default is read-only dry-run. --execute copies and verifies; source GridFS and DB references remain untouched.');
+    console.log('Usage: node scripts/migrate-gridfs-to-tigris.js [--execute] [--manifest=/path/file.json] [--max-files=10000] [--max-bytes=107374182400]');
+    console.log('Default is read-only dry-run. --execute copies and verifies; source GridFS and DB references remain untouched. The max-files/max-bytes limits are checked before processing.');
     return;
   }
   if (!process.env.MONGO_URI) throw new Error('MONGO_URI is required.');
@@ -81,34 +85,46 @@ async function main() {
   try {
     const db = mongoose.connection.db;
     const bucket = new GridFSBucket(db, { bucketName: 'uploads' });
-    const files = await db.collection('uploads.files').find({}).sort({ uploadDate: 1 }).toArray();
-    const [courseRefs, submissions] = await Promise.all([
-      Course.find({ fileId: { $ne: null } }).select('_id fileId title fileName').lean(),
-      Submission.find({ 'answers.fileId': { $ne: null } }).select('_id examId studentId answers.questionId answers.fileId answers.fileName').lean()
+    const filesCollection = db.collection('uploads.files');
+    const [fileCount, byteAggregate] = await Promise.all([
+      filesCollection.countDocuments({}),
+      filesCollection.aggregate([{ $group: { _id: null, totalBytes: { $sum: '$length' } } }]).toArray()
     ]);
+    const totalSourceBytes = Number(byteAggregate[0] && byteAggregate[0].totalBytes || 0);
+    if (fileCount > args.maxFiles || totalSourceBytes > args.maxBytes) {
+      throw new Error('Migration preflight limit exceeded before any copy: ' + fileCount + ' files / ' + totalSourceBytes + ' bytes; configured limits are ' + args.maxFiles + ' files / ' + args.maxBytes + ' bytes.');
+    }
+    const filesCursor = filesCollection.find({}).sort({ uploadDate: 1 });
     const referenceMap = new Map();
-    for (const course of courseRefs) {
+    let courseReferenceCount = 0;
+    let examAnswerReferenceCount = 0;
+    const courseCursor = Course.find({ fileId: { $ne: null } }).select('_id fileId title fileName').lean().cursor();
+    for await (const course of courseCursor) {
+      courseReferenceCount++;
       const id = String(course.fileId);
       if (!referenceMap.has(id)) referenceMap.set(id, []);
       referenceMap.get(id).push({ type: 'course', recordId: String(course._id), title: course.title || null, fileName: course.fileName || null });
     }
-    for (const submission of submissions) for (const answer of (submission.answers || [])) {
+    const submissionCursor = Submission.find({ 'answers.fileId': { $ne: null } }).select('_id examId studentId answers.questionId answers.fileId answers.fileName').lean().cursor();
+    for await (const submission of submissionCursor) for (const answer of (submission.answers || [])) {
       if (!answer.fileId) continue;
+      examAnswerReferenceCount++;
       const id = String(answer.fileId);
       if (!referenceMap.has(id)) referenceMap.set(id, []);
       referenceMap.get(id).push({ type: 'exam-answer', submissionId: String(submission._id), examId: String(submission.examId), studentId: String(submission.studentId), questionId: String(answer.questionId), fileName: answer.fileName || null });
     }
     const report = {
+      limits: { maxFiles: args.maxFiles, maxBytes: args.maxBytes, preflightFiles: fileCount, preflightBytes: totalSourceBytes },
       mode: args.execute ? 'copy-and-verify' : 'dry-run',
       generatedAt: new Date().toISOString(),
       source: 'MongoDB GridFS bucket uploads',
       targetBucket: args.execute ? process.env.S3_BUCKET : '(not contacted in dry-run)',
-      totals: { scanned: files.length, sourceBytes: 0, copied: 0, alreadyVerified: 0, failed: 0, courseReferences: courseRefs.length, examAnswerReferences: referenceMap.size ? [...referenceMap.values()].flat().filter(ref => ref.type === 'exam-answer').length : 0, unreferencedGridFsFiles: 0 },
+      totals: { scanned: files.length, sourceBytes: 0, copied: 0, alreadyVerified: 0, failed: 0, courseReferences: courseReferenceCount, examAnswerReferences: examAnswerReferenceCount, unreferencedGridFsFiles: 0 },
       referenceMap: Object.fromEntries([...referenceMap.entries()].map(([id, refs]) => [id, { targetKey: targetKey(id), references: refs }])),
       records: [],
       safety: { sourceGridFSDeleted: false, databaseReferencesChanged: false, productionCutoverPerformed: false }
     };
-    for (const file of files) {
+    for await (const file of filesCursor) {
       const id = String(file._id);
       const key = targetKey(id);
       const refs = referenceMap.get(id) || [];
