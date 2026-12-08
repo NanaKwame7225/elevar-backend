@@ -21,7 +21,7 @@ const ffmpegPath = require('ffmpeg-static');
 const sharp = require('sharp');
 const { PDFDocument, StandardFonts, rgb, degrees } = require('pdf-lib');
 const { beginTigrisUpload, removeTigris } = require('../storage/file-store');
-const { uploadFile: uploadTigrisFile, newObjectKey: newTigrisObjectKey } = require('../storage/tigris');
+const { uploadFile: uploadTigrisFile, newObjectKey: newTigrisObjectKey, isConfigured: isTigrisConfigured } = require('../storage/tigris');
 const { headObject: tigrisHead } = require('../storage/tigris');
 
 const MAX_UPLOAD_BYTES = Number(process.env.MAX_UPLOAD_BYTES || 50 * 1024 ** 3);
@@ -325,6 +325,8 @@ router.post('/init', async (req, res) => {
     if (kind === 'course' && isVideoFile(fileName, contentType) && size > MAX_WATERMARK_VIDEO_BYTES) return res.status(413).json({ error: 'Videos must be 2 GB or smaller for automatic permanent watermarking. Please compress the video and upload again.' });
     if (kind === 'course' && isPdfFile(fileName, contentType) && size > MAX_WATERMARK_DOCUMENT_BYTES) return res.status(413).json({ error: 'PDF documents must be 250 MB or smaller for automatic permanent watermarking.' });
 
+    if (!isTigrisConfigured()) return res.status(503).json({ error: 'Tigris storage is not configured. Uploads are temporarily unavailable.' });
+
     const id = crypto.randomUUID();
     const filename = safeName(fileName);
     const contentTypeValue = mime(contentType);
@@ -337,7 +339,7 @@ router.post('/init', async (req, res) => {
     const tigrisUpload = beginTigrisUpload(kind === 'exam-answer' ? 'exam-answers' : 'course-materials', contentTypeValue, metadata);
     const stream = tigrisUpload.stream;
     sessions.set(id, {
-      id, stream, fileId: null, fileKey: tigrisUpload.key,
+      id, stream, fileId: null, fileKey: tigrisUpload.key, originalFileKey: tigrisUpload.key,
       uploadDone: tigrisUpload.done, storage: 'tigris', createdBy: String(req.user._id), kind,
       title, description: description || '', level, instrument,
       examId: examId ? String(examId) : null,
@@ -447,6 +449,7 @@ router.post('/complete', async (req, res) => {
     sessions.delete(String(uploadId));
     try { s.stream.abort(); } catch (_) {}
     if (s.storage === 'tigris' && s.fileKey) await removeTigris(s.fileKey).catch(() => {});
+    if (s.storage === 'tigris' && s.originalFileKey && s.originalFileKey !== s.fileKey) await removeTigris(s.originalFileKey).catch(() => {});
     if (s.storage === 'gridfs' && s.fileId) await getGridFSBucket().delete(s.fileId).catch(() => {});
     res.status(500).json({ error: err.message || 'Could not complete upload' });
   }
