@@ -120,12 +120,13 @@ async function main() {
       generatedAt: new Date().toISOString(),
       source: 'MongoDB GridFS bucket uploads',
       targetBucket: args.execute ? process.env.S3_BUCKET : '(not contacted in dry-run)',
-      totals: { scanned: files.length, sourceBytes: 0, copied: 0, alreadyVerified: 0, failed: 0, courseReferences: courseReferenceCount, examAnswerReferences: examAnswerReferenceCount, unreferencedGridFsFiles: 0 },
+      totals: { scanned: 0, sourceBytes: 0, copied: 0, alreadyVerified: 0, failed: 0, courseReferences: courseReferenceCount, examAnswerReferences: examAnswerReferenceCount, unreferencedGridFsFiles: 0 },
       referenceMap: Object.fromEntries([...referenceMap.entries()].map(([id, refs]) => [id, { targetKey: targetKey(id), references: refs }])),
       records: [],
       safety: { sourceGridFSDeleted: false, databaseReferencesChanged: false, productionCutoverPerformed: false }
     };
     for await (const file of filesCursor) {
+      report.totals.scanned++;
       const id = String(file._id);
       const key = targetKey(id);
       const refs = referenceMap.get(id) || [];
