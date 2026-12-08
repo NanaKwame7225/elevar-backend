@@ -47,6 +47,10 @@ if (typeof sessionSweepTimer.unref === 'function') sessionSweepTimer.unref();
 function safeName(v) { const slash = String.fromCharCode(92); return String(v || 'download').replaceAll('/', '_').replaceAll(slash, '_').replaceAll(String.fromCharCode(10), '_').replaceAll(String.fromCharCode(13), '_').replaceAll('"', '_').slice(0, 240); }
 async function cleanupUploadSession(session, reason = 'cleanup') {
   if (!session) return;
+  if (session.status === 'completed' && session.kind === 'exam-answer' && session.fileKey) {
+    const referenced = await Submission.exists({ 'answers.fileKey': session.fileKey }).catch(() => true);
+    if (!referenced) await removeTigris(session.fileKey).catch(err => console.error('[uploads:expired-answer-cleanup]', err.message));
+  }
   if (session.storageUploadId && session.fileKey) {
     await abortMultipart(session.fileKey, session.storageUploadId).catch(err => {
       console.error('[uploads:multipart-cleanup]', reason, session.fileKey, err.message);
@@ -378,6 +382,22 @@ router.post('/init', async (req, res) => {
   } catch (err) {
     console.error('[uploads:init]', err);
     res.status(500).json({ error: err.message || 'Could not start upload' });
+  }
+});
+
+router.get('/status/:uploadId', async (req, res) => {
+  try {
+    const s = await findOwnedSession(req.params.uploadId, req.user._id);
+    if (!s) return res.status(404).json({ error: 'Upload session not found or expired' });
+    res.set('Cache-Control', 'no-store');
+    res.json({
+      uploadId: s._id, status: s.status, nextPart: s.nextPart,
+      bytesReceived: s.received, fileSize: s.fileSize,
+      partSizeHint: CHUNK_BYTES, completed: s.status === 'completed'
+    });
+  } catch (err) {
+    console.error('[uploads:status]', err);
+    res.status(500).json({ error: 'Could not retrieve upload status' });
   }
 });
 
