@@ -68,7 +68,7 @@ router.get('/', requireAuth, requireApproved, async (req, res) => {
 router.post('/:id/submit', requireAuth, requireRole('student'), requireApproved, async (req, res) => {
   try {
     const exam = await Exam.findById(req.params.id);
-    if (!exam) return res.status(404).json({ error: 'Exam not found' });
+    if (!exam || exam.level !== req.user.level || exam.instrument !== req.user.instrument) return res.status(404).json({ error: 'Exam not found for your assigned level and instrument' });
 
     const existing = await Submission.findOne({ examId: exam._id, studentId: req.user._id });
     if (existing) return res.status(409).json({ error: 'You have already submitted this exam' });
@@ -190,7 +190,7 @@ router.get('/my-grades', requireAuth, requireRole('student'), async (req, res) =
 });
 
 // --- Download a submitted file answer (manager grading, or the student's own) ---
-router.get('/submissions/:submissionId/file/:questionId', requireAuth, async (req, res) => {
+router.get('/submissions/:submissionId/file/:questionId', requireAuth, requireApproved, async (req, res) => {
   try {
     const submission = await Submission.findById(req.params.submissionId);
     if (!submission) return res.status(404).json({ error: 'Submission not found' });
