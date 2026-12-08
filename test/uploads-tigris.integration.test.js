@@ -84,9 +84,9 @@ test('Tigris-compatible S3 application flow: course upload/preview/download and 
       const data = await response.json().catch(() => ({}));
       return { response, status: response.status, data };
     }
-    async function uploadFile(user, meta, fileName) {
+    async function uploadFile(user, meta, fileName, contentType = 'application/octet-stream') {
       const init = await api('/uploads/init', user, {
-        ...meta, fileName, fileSize: payload.length, contentType: 'application/octet-stream'
+        ...meta, fileName, fileSize: payload.length, contentType
       });
       assert.equal(init.status, 201, JSON.stringify(init.data));
       const uploadId = init.data.uploadId;
@@ -114,7 +114,7 @@ test('Tigris-compatible S3 application flow: course upload/preview/download and 
       const courseResult = await uploadFile(manager, {
         kind: 'course', title: 'E2E Course Lesson', description: 'Tigris integration',
         level: 'Beginner', instrument: 'Piano'
-      }, 'lesson.bin');
+      }, 'lesson.png', 'image/png');
       const course = courseResult.course;
       assert.ok(course && course.fileKey);
       createdCourses.push(course._id);
