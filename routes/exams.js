@@ -133,6 +133,7 @@ router.post('/:id/submit', requireAuth, requireRole('student'), requireApproved,
 
     res.status(201).json(submission);
   } catch (err) {
+    if (err && err.code === 11000) return res.status(409).json({ error: 'You have already submitted this exam' });
     res.status(500).json({ error: err.message });
   }
 });
