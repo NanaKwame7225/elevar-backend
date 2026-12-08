@@ -280,70 +280,134 @@ async function migrateExistingCourseWatermarks() {
 const router = express.Router();
 router.use(requireAuth, requireApproved);
 
-// Read-only storage audit. This route never deletes or modifies academy data.
+// Read-only storage audit. All file/reference scans are cursor- or aggregation-based;
+// only bounded samples (largest 15, orphan samples 100) are materialized in app memory.
 router.get('/storage-audit', requireRole('manager'), async (req, res) => {
   try {
     const db = mongoose.connection.db;
     const filesCollection = db.collection('uploads.files');
     const chunksCollection = db.collection('uploads.chunks');
-    const [databaseStats, fileStats, chunkStats, courseRefs, submissionRefs, gridFiles, collectionNames] = await Promise.all([
+
+    const courseOrphanPipeline = [
+      { $match: { 'metadata.kind': 'course' } },
+      { $lookup: { from: 'courses', localField: '_id', foreignField: 'fileId', as: '_courseRefs' } },
+      { $match: { '_courseRefs.0': { $exists: false } } }
+    ];
+    const examOrphanPipeline = [
+      { $match: { 'metadata.kind': 'exam-answer' } },
+      { $lookup: { from: 'submissions', localField: '_id', foreignField: 'answers.fileId', as: '_submissionRefs' } },
+      { $match: { '_submissionRefs.0': { $exists: false } } }
+    ];
+    const countOrphans = async pipeline => {
+      const rows = await filesCollection.aggregate([...pipeline, { $count: 'count' }], { allowDiskUse: true }).toArray();
+      return Number(rows[0] && rows[0].count || 0);
+    };
+    const sampleOrphans = async pipeline => filesCollection.aggregate([
+      ...pipeline,
+      { $sort: { uploadDate: -1, _id: 1 } },
+      { $limit: 100 },
+      { $project: { _id: 1, filename: 1, length: 1, uploadDate: 1 } }
+    ], { allowDiskUse: true }).toArray();
+
+    const [
+      databaseStats, fileStats, chunkStats, gridFilesCount, totalBytesRows,
+      courseFileCount, examFileCount, courseRefCount, examRefCountRows,
+      unclassifiedCount, largestFiles, orphanCourseCount, orphanExamCount,
+      orphanCourseSamples, orphanExamSamples, collectionNames
+    ] = await Promise.all([
       db.command({ dbStats: 1, scale: 1 }),
       db.command({ collStats: 'uploads.files', scale: 1 }).catch(() => null),
       db.command({ collStats: 'uploads.chunks', scale: 1 }).catch(() => null),
-      Course.find({ fileId: { $ne: null } }).select('_id fileId title fileName fileSize contentType').lean(),
-      Submission.find({ 'answers.fileId': { $ne: null } }).select('_id studentId examId answers.questionId answers.fileId answers.fileName answers.fileSize').lean(),
-      filesCollection.find({}, { projection: { _id: 1, filename: 1, length: 1, contentType: 1, metadata: 1, uploadDate: 1 } }).toArray(),
+      filesCollection.countDocuments({}),
+      filesCollection.aggregate([{ $group: { _id: null, total: { $sum: '$length' } } }], { allowDiskUse: true }).toArray(),
+      filesCollection.countDocuments({ 'metadata.kind': 'course' }),
+      filesCollection.countDocuments({ 'metadata.kind': 'exam-answer' }),
+      Course.countDocuments({ fileId: { $ne: null } }),
+      Submission.aggregate([
+        { $unwind: '$answers' },
+        { $match: { 'answers.fileId': { $ne: null } } },
+        { $count: 'count' }
+      ]),
+      filesCollection.countDocuments({ $nor: [{ 'metadata.kind': 'course' }, { 'metadata.kind': 'exam-answer' }] }),
+      filesCollection.find({}, { projection: { _id: 1, filename: 1, length: 1, contentType: 1, metadata: 1, uploadDate: 1 } })
+        .sort({ length: -1, _id: 1 }).limit(15).toArray(),
+      countOrphans(courseOrphanPipeline),
+      countOrphans(examOrphanPipeline),
+      sampleOrphans(courseOrphanPipeline),
+      sampleOrphans(examOrphanPipeline),
       db.listCollections({}, { nameOnly: true }).toArray()
     ]);
-    const referenced = new Set(courseRefs.map(course => String(course.fileId)));
-    const referencedExamFiles = new Set(submissionRefs.flatMap(submission => (submission.answers || []).filter(answer => answer.fileId).map(answer => String(answer.fileId))));
-    const courseFiles = gridFiles.filter(file => file.metadata && file.metadata.kind === 'course');
-    const examFiles = gridFiles.filter(file => file.metadata && file.metadata.kind === 'exam-answer');
-    const orphanCandidates = courseFiles.filter(file => !referenced.has(String(file._id)));
-    const orphanExamCandidates = examFiles.filter(file => !referencedExamFiles.has(String(file._id)));
-    const largestFiles = [...gridFiles].sort((a, b) => Number(b.length || 0) - Number(a.length || 0)).slice(0, 15).map(file => ({
-      id: String(file._id),
-      filename: file.filename,
-      sizeBytes: Number(file.length || 0),
-      contentType: file.contentType || null,
-      kind: file.metadata && file.metadata.kind || 'unclassified',
-      watermarked: Boolean(file.metadata && file.metadata.watermarked),
-      uploadedAt: file.uploadDate || null
-    }));
-    const collectionStats = await Promise.all(collectionNames.map(async item => {
+
+    const collectionStats = [];
+    for (const item of collectionNames) {
       try {
         const stats = await db.command({ collStats: item.name, scale: 1 });
-        return { name: item.name, count: Number(stats.count || 0), sizeBytes: Number(stats.size || 0), storageSizeBytes: Number(stats.storageSize || 0), indexSizeBytes: Number(stats.totalIndexSize || 0) };
-      } catch (_) { return { name: item.name, unavailable: true }; }
-    }));
+        collectionStats.push({
+          name: item.name, count: Number(stats.count || 0),
+          sizeBytes: Number(stats.size || 0), storageSizeBytes: Number(stats.storageSize || 0),
+          indexSizeBytes: Number(stats.totalIndexSize || 0)
+        });
+      } catch (_) {
+        collectionStats.push({ name: item.name, unavailable: true });
+      }
+    }
+
+    const mapOrphan = file => ({
+      id: String(file._id), filename: file.filename,
+      sizeBytes: Number(file.length || 0), uploadedAt: file.uploadDate || null
+    });
     res.set('Cache-Control', 'no-store');
     res.json({
       auditType: 'read-only',
       generatedAt: new Date().toISOString(),
-      database: { name: databaseStats.db, collections: Number(databaseStats.collections || 0), dataSizeBytes: Number(databaseStats.dataSize || 0), storageSizeBytes: Number(databaseStats.storageSize || 0), indexSizeBytes: Number(databaseStats.indexSize || 0), objects: Number(databaseStats.objects || 0) },
+      database: {
+        name: databaseStats.db, collections: Number(databaseStats.collections || 0),
+        dataSizeBytes: Number(databaseStats.dataSize || 0),
+        storageSizeBytes: Number(databaseStats.storageSize || 0),
+        indexSizeBytes: Number(databaseStats.indexSize || 0),
+        objects: Number(databaseStats.objects || 0)
+      },
       gridfs: {
-        filesCount: gridFiles.length,
-        totalFileBytes: gridFiles.reduce((sum, file) => sum + Number(file.length || 0), 0),
-        filesCollection: fileStats ? { count: Number(fileStats.count || 0), sizeBytes: Number(fileStats.size || 0), storageSizeBytes: Number(fileStats.storageSize || 0) } : null,
-        chunksCollection: chunkStats ? { count: Number(chunkStats.count || 0), sizeBytes: Number(chunkStats.size || 0), storageSizeBytes: Number(chunkStats.storageSize || 0) } : null,
-        courseFiles: courseFiles.length,
-        examAnswerFiles: examFiles.length,
-        unclassifiedFiles: gridFiles.length - courseFiles.length - examFiles.length,
-        courseFileReferences: courseRefs.length,
-        examAnswerFileReferences: submissionRefs.reduce((count, submission) => count + (submission.answers || []).filter(answer => answer.fileId).length, 0),
-        orphanExamAnswerFileCandidates: orphanExamCandidates.map(file => ({ id: String(file._id), filename: file.filename, sizeBytes: Number(file.length || 0), uploadedAt: file.uploadDate || null })),
-        orphanCourseFileCandidates: orphanCandidates.map(file => ({ id: String(file._id), filename: file.filename, sizeBytes: Number(file.length || 0), uploadedAt: file.uploadDate || null })),
-        largestFiles
+        filesCount: gridFilesCount,
+        totalFileBytes: Number(totalBytesRows[0] && totalBytesRows[0].total || 0),
+        filesCollection: fileStats ? {
+          count: Number(fileStats.count || 0), sizeBytes: Number(fileStats.size || 0),
+          storageSizeBytes: Number(fileStats.storageSize || 0)
+        } : null,
+        chunksCollection: chunkStats ? {
+          count: Number(chunkStats.count || 0), sizeBytes: Number(chunkStats.size || 0),
+          storageSizeBytes: Number(chunkStats.storageSize || 0)
+        } : null,
+        courseFiles: courseFileCount,
+        examAnswerFiles: examFileCount,
+        unclassifiedFiles: unclassifiedCount,
+        courseFileReferences: courseRefCount,
+        examAnswerFileReferences: Number(examRefCountRows[0] && examRefCountRows[0].count || 0),
+        orphanExamAnswerFileCandidateCount: orphanExamCount,
+        orphanCourseFileCandidateCount: orphanCourseCount,
+        orphanCandidateSamplesTruncated: orphanCourseCount > orphanCourseSamples.length || orphanExamCount > orphanExamSamples.length,
+        orphanExamAnswerFileCandidates: orphanExamSamples.map(mapOrphan),
+        orphanCourseFileCandidates: orphanCourseSamples.map(mapOrphan),
+        largestFiles: largestFiles.map(file => ({
+          id: String(file._id), filename: file.filename,
+          sizeBytes: Number(file.length || 0), contentType: file.contentType || null,
+          kind: file.metadata && file.metadata.kind || 'unclassified',
+          watermarked: Boolean(file.metadata && file.metadata.watermarked),
+          uploadedAt: file.uploadDate || null
+        }))
       },
       collections: collectionStats,
-      safety: { deletedAnything: false, modifiedAnything: false, orphanCandidatesRequireManualVerification: true }
+      safety: {
+        deletedAnything: false, modifiedAnything: false,
+        orphanCandidatesRequireManualVerification: true,
+        orphanCandidateSampleLimit: 100, largestFilesLimit: 15
+      }
     });
   } catch (err) {
     console.error('[storage-audit]', err);
     res.status(500).json({ error: 'Storage audit could not be completed.' });
   }
 });
-
 router.use(requireAuth, requireApproved);
 
 router.post('/init', async (req, res) => {
