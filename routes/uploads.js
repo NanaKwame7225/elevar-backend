@@ -32,10 +32,11 @@ const CHUNK_BYTES = 8 * 1024 * 1024;
 const MAX_PARTS = Math.ceil(MAX_UPLOAD_BYTES / CHUNK_BYTES);
 const SESSION_TTL_MS = 6 * 60 * 60 * 1000;
 const CHUNK_LOCK_MS = 2 * 60 * 1000;
+const MIN_MULTIPART_PART_BYTES = 5 * 1024 * 1024;
 const sessionSweepTimer = setInterval(async () => {
   try {
     const cutoff = new Date(Date.now() - SESSION_TTL_MS);
-    const expired = await UploadSession.find({ status: 'active', lastActivityAt: { $lt: cutoff } }).limit(100);
+    const expired = await UploadSession.find({ status: { $in: ['active', 'completed'] }, lastActivityAt: { $lt: cutoff } }).limit(100);
     for (const session of expired) await cleanupUploadSession(session, 'expired');
   } catch (err) {
     console.error('[uploads:expiry-sweep]', err.message);
@@ -407,6 +408,7 @@ router.put('/chunk', express.raw({ type: 'application/octet-stream', limit: '9mb
     if (session.status !== 'active') return res.status(409).json({ error: 'This upload is already being completed.' });
     if (!Buffer.isBuffer(req.body) || req.body.length < 1 || req.body.length > CHUNK_BYTES) return res.status(400).json({ error: 'Each chunk must be between 1 byte and 8 MiB.' });
     if (!Number.isInteger(part) || part !== session.nextPart || part > MAX_PARTS) return res.status(409).json({ error: 'Chunk is out of sequence.' });
+    if (session.received + req.body.length < session.fileSize && req.body.length < MIN_MULTIPART_PART_BYTES) return res.status(400).json({ error: 'Non-final multipart chunks must be at least 5 MiB.' });
     if (session.received + req.body.length > session.fileSize) return res.status(413).json({ error: 'Uploaded data exceeds the declared file size.' });
 
     const now = new Date();
@@ -440,6 +442,12 @@ router.post('/complete', async (req, res) => {
   try {
     s = await findOwnedSession(uploadId, req.user._id);
     if (!s) return res.status(404).json({ error: 'Upload session not found or expired' });
+    if (s.status === 'completed' && s.kind === 'exam-answer') {
+      return res.json({ ok: true, fileRef: {
+        fileKey: s.fileKey, fileName: s.fileName, fileSize: s.fileSize,
+        contentType: s.contentType, questionId: s.questionId
+      } });
+    }
     if (s.status === 'active') {
       if (s.chunkLockUntil && new Date(s.chunkLockUntil).getTime() > Date.now()) return res.status(409).json({ error: 'Wait for the current chunk to finish before completing the upload.' });
       if (s.received !== s.fileSize) return res.status(400).json({ error: 'Upload incomplete: received ' + s.received + ' of ' + s.fileSize + ' bytes.' });
@@ -470,7 +478,9 @@ router.post('/complete', async (req, res) => {
     if (!objectExists) await completeMultipart(s.fileKey, s.storageUploadId, s.parts);
 
     if (s.kind === 'exam-answer') {
-      await UploadSession.deleteOne({ _id: s._id });
+      s.status = 'completed';
+      s.lastActivityAt = new Date();
+      await s.save();
       return res.json({ ok: true, fileRef: {
         fileKey: s.fileKey, fileName: s.fileName, fileSize: s.fileSize,
         contentType: s.contentType, questionId: s.questionId
@@ -521,7 +531,7 @@ router.post('/complete', async (req, res) => {
 router.post('/abort', async (req, res) => {
   try {
     const s = await findOwnedSession(req.body && req.body.uploadId, req.user._id);
-    if (s && s.status === 'completing') return res.status(409).json({ error: 'This upload is already being completed and cannot be cancelled now.' });
+    if (s && s.status !== 'active') return res.status(409).json({ error: 'This upload is already being completed or has completed.' });
     if (s) await cleanupUploadSession(s, 'user-abort');
     res.json({ ok: true });
   } catch (err) {
