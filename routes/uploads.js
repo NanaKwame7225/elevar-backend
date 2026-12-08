@@ -1,6 +1,6 @@
 /**
- * Authenticated chunked uploads backed by the academy's existing MongoDB GridFS.
- * Accepts arbitrary file bytes; no external storage credentials are required.
+ * Authenticated chunked uploads backed by Tigris object storage.
+ * GridFS remains available only for legacy course and exam-answer files.
  */
 const express = require('express');
 const crypto = require('crypto');
