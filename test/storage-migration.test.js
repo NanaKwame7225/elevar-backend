@@ -2,7 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { Readable } = require('node:stream');
 const crypto = require('node:crypto');
-const { parseArgs, targetKey, safeMetadata, hashObject } = require('../scripts/migrate-gridfs-to-tigris');
+const { parseArgs, targetKey, safeMetadata, hashObject, isNotFoundError } = require('../scripts/migrate-gridfs-to-tigris');
 
 test('migration defaults to read-only dry-run', () => {
   assert.deepEqual(parseArgs([]), { execute: false, manifest: null });
@@ -29,4 +29,12 @@ test('downloaded target hashing reports bytes and SHA-256', async () => {
   const result = await hashObject(Readable.from([data.subarray(0, 5), data.subarray(5)]));
   assert.equal(result.bytes, data.length);
   assert.equal(result.sha256, crypto.createHash('sha256').update(data).digest('hex'));
+});
+
+test('missing target detection accepts AWS 404 shapes without masking other errors', () => {
+  assert.equal(isNotFoundError({ name: 'NotFound' }), true);
+  assert.equal(isNotFoundError({ Code: 'NoSuchKey' }), true);
+  assert.equal(isNotFoundError({ name: 'S3ServiceException', $metadata: { httpStatusCode: 404 } }), true);
+  assert.equal(isNotFoundError({ name: 'AccessDenied', $metadata: { httpStatusCode: 403 } }), false);
+  assert.equal(isNotFoundError(new Error('network unavailable')), false);
 });
