@@ -11,6 +11,18 @@ on:
 jobs:
   storage-checks:
     runs-on: ubuntu-latest
+    services:
+      mongodb:
+        image: mongo:7.0
+        ports:
+          - 27017:27017
+        options: >-
+          --health-cmd "mongosh --quiet --eval 'db.adminCommand({ ping: 1 }).ok'"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      MONGO_URI: mongodb://127.0.0.1:27017/elevar_storage_test
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -24,11 +36,13 @@ jobs:
           node --check storage/tigris.js
           node --check storage/file-store.js
           node --check storage/upload-session.js
+          node --check storage/tigris-multipart.js
+          node --check models/UploadSession.js
           node --check routes/uploads.js
           node --check routes/courses.js
           node --check routes/exams.js
           node --check models/Course.js
           node --check models/Submission.js
           node --check scripts/migrate-gridfs-to-tigris.js
-      - name: Storage migration unit tests
-        run: node --test test/storage-migration.test.js test/upload-session.test.js
+      - name: Storage migration and authenticated API tests
+        run: node --test test/storage-migration.test.js test/upload-session.test.js test/uploads-auth.integration.test.js
