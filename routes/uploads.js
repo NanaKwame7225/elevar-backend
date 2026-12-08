@@ -363,7 +363,7 @@ router.post('/init', async (req, res) => {
     const storageUploadId = await createMultipart(fileKey, contentTypeValue, metadata);
     try {
       await UploadSession.create({
-        _id: id, ownerId: req.user._id, storageUploadId, fileKey, kind,
+        _id: id, ownerId: req.user._id, storageUploadId, fileKey, sourceFileKey: fileKey, watermarked: false, kind,
         title, description: description || '', level, instrument,
         examId: examId ? String(examId) : null, questionId: questionId ? String(questionId) : null,
         fileName: filename, fileSize: size, contentType: contentTypeValue,
@@ -477,19 +477,24 @@ router.post('/complete', async (req, res) => {
       } });
     }
 
-    const originalUploadedFileKey = s.fileKey;
+    const existingCourse = await Course.findOne({ uploadSessionId: String(s._id) });
+    if (existingCourse) {
+      await UploadSession.deleteOne({ _id: s._id });
+      return res.json({ ok: true, course: existingCourse });
+    }
+    const originalUploadedFileKey = s.sourceFileKey || s.fileKey;
     const uploadMime = String(s.contentType || '').toLowerCase();
     const isPdf = isPdfFile(s.fileName, uploadMime);
     const isVideo = isVideoFile(s.fileName, uploadMime);
-    if (isVideo) {
+    if (!s.watermarked && isVideo) {
       const processed = await watermarkVideo(null, s.fileName, req.user._id, s.fileKey);
       s.fileKey = processed.fileKey; s.fileName = processed.fileName;
-      s.fileSize = processed.fileSize; s.contentType = processed.contentType;
+      s.fileSize = processed.fileSize; s.contentType = processed.contentType; s.watermarked = true;
       await s.save();
-    } else if (isPdf) {
+    } else if (!s.watermarked && isPdf) {
       const processed = await watermarkPdf(null, s.fileName, req.user._id, s.fileKey);
       s.fileKey = processed.fileKey; s.fileName = processed.fileName;
-      s.fileSize = processed.fileSize; s.contentType = processed.contentType;
+      s.fileSize = processed.fileSize; s.contentType = processed.contentType; s.watermarked = true;
       await s.save();
     }
 
