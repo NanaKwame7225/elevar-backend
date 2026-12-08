@@ -32,6 +32,16 @@ const CHUNK_BYTES = 8 * 1024 * 1024;
 const MAX_PARTS = Math.ceil(MAX_UPLOAD_BYTES / CHUNK_BYTES);
 const SESSION_TTL_MS = 6 * 60 * 60 * 1000;
 const CHUNK_LOCK_MS = 2 * 60 * 1000;
+const sessionSweepTimer = setInterval(async () => {
+  try {
+    const cutoff = new Date(Date.now() - SESSION_TTL_MS);
+    const expired = await UploadSession.find({ status: 'active', lastActivityAt: { $lt: cutoff } }).limit(100);
+    for (const session of expired) await cleanupUploadSession(session, 'expired');
+  } catch (err) {
+    console.error('[uploads:expiry-sweep]', err.message);
+  }
+}, 10 * 60 * 1000);
+if (typeof sessionSweepTimer.unref === 'function') sessionSweepTimer.unref();
 
 function safeName(v) { const slash = String.fromCharCode(92); return String(v || 'download').replaceAll('/', '_').replaceAll(slash, '_').replaceAll(String.fromCharCode(10), '_').replaceAll(String.fromCharCode(13), '_').replaceAll('"', '_').slice(0, 240); }
 async function cleanupUploadSession(session, reason = 'cleanup') {
@@ -483,13 +493,12 @@ router.post('/complete', async (req, res) => {
       await s.save();
     }
 
-    const course = await Course.create({
-      title: s.title, description: s.description, level: s.level, instrument: s.instrument,
+    const course = await Course.findOneAndUpdate({ uploadSessionId: String(s._id) }, { $setOnInsert: {
+      uploadSessionId: String(s._id), title: s.title, description: s.description, level: s.level, instrument: s.instrument,
       fileId: null, fileKey: s.fileKey, fileName: s.fileName,
       fileSize: s.fileSize, contentType: s.contentType, fileType: s.contentType,
-      uploadedBy: req.user._id,
-      trainerId: req.user.role === 'trainer' ? req.user._id : null
-    });
+      uploadedBy: req.user._id, trainerId: req.user.role === 'trainer' ? req.user._id : null
+    } }, { new: true, upsert: true, setDefaultsOnInsert: true });
     if (s.fileKey !== originalUploadedFileKey) await removeTigris(originalUploadedFileKey).catch(err => console.error('[uploads:original-cleanup]', err.message));
     await UploadSession.deleteOne({ _id: s._id });
     try {
