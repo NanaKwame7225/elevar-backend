@@ -8,6 +8,9 @@ function beginTigrisUpload(prefix, contentType, metadata = {}) {
   const key = newObjectKey(prefix);
   const input = new PassThrough();
   const done = uploadStream(key, input, contentType, metadata);
+  // Mark the promise handled immediately; callers still await the original promise
+  // during /complete and receive the original rejection if storage fails early.
+  done.catch(() => {});
   return { key, stream: input, done };
 }
 
