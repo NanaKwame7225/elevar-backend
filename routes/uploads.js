@@ -23,6 +23,7 @@ const { PDFDocument, StandardFonts, rgb, degrees } = require('pdf-lib');
 const { beginTigrisUpload, removeTigris } = require('../storage/file-store');
 const { uploadFile: uploadTigrisFile, newObjectKey: newTigrisObjectKey, isConfigured: isTigrisConfigured } = require('../storage/tigris');
 const { headObject: tigrisHead } = require('../storage/tigris');
+const { writeChunk, endUploadStream, isValidPartsManifest } = require('../storage/upload-session');
 
 const MAX_UPLOAD_BYTES = Number(process.env.MAX_UPLOAD_BYTES || 50 * 1024 ** 3);
 const CHUNK_BYTES = 8 * 1024 * 1024;
@@ -393,36 +394,7 @@ router.put('/chunk', express.raw({ type: 'application/octet-stream', limit: '9mb
   if (s.received + req.body.length > s.fileSize) return res.status(413).json({ error: 'Uploaded data exceeds the declared file size.' });
   s.chunkInProgress = true;
   try {
-    await new Promise((resolve, reject) => {
-      let callbackDone = false;
-      let drainDone = true;
-      let settled = false;
-      const finish = () => {
-        if (!settled && callbackDone && drainDone) {
-          settled = true;
-          s.stream.removeListener('error', onError);
-          resolve();
-        }
-      };
-      const onError = err => {
-        if (settled) return;
-        settled = true;
-        s.stream.removeListener('drain', onDrain);
-        s.stream.removeListener('error', onError);
-        reject(err);
-      };
-      const onDrain = () => { drainDone = true; finish(); };
-      s.stream.once('error', onError);
-      const accepted = s.stream.write(req.body, err => {
-        if (err) return onError(err);
-        callbackDone = true;
-        finish();
-      });
-      if (!accepted) {
-        drainDone = false;
-        s.stream.once('drain', onDrain);
-      }
-    });
+    await writeChunk(s.stream, req.body);
     s.received += req.body.length;
     s.nextPart += 1;
     res.json({ ok: true, partNumber: part, bytesReceived: s.received });
@@ -444,14 +416,11 @@ router.post('/complete', async (req, res) => {
   if (s.completing) return res.status(409).json({ error: 'This upload is already being completed.' });
   try {
     if (s.received !== s.fileSize) return res.status(400).json({ error: 'Upload incomplete: received ' + s.received + ' of ' + s.fileSize + ' bytes.' });
-    if (!Array.isArray(parts) || parts.length !== s.nextPart - 1 || parts.some((p, i) => !p || Number(p.PartNumber) !== i + 1)) {
+    if (!isValidPartsManifest(parts, s.nextPart - 1)) {
       return res.status(400).json({ error: 'Invalid upload manifest' });
     }
     s.completing = true;
-    await new Promise((resolve, reject) => {
-      s.stream.once('error', reject);
-      s.stream.end(resolve);
-    });
+    await endUploadStream(s.stream);
     if (s.uploadDone) await s.uploadDone;
     sessions.delete(String(uploadId));
 
@@ -540,7 +509,7 @@ async function verifyExamAnswerFile(fileRef, userId, examId, questionId) {
       const head = await tigrisHead(fileRef.fileKey);
       const m = head.Metadata || {};
       if (m.kind !== 'exam-answer' || m.uploadedby !== String(userId) || m.examid !== String(examId) || m.questionid !== String(questionId)) return null;
-      return { fileKey: fileRef.fileKey, fileName: fileRef.fileName || 'exam-answer', contentType: fileRef.contentType || head.ContentType || 'application/octet-stream', fileSize: Number(head.ContentLength || 0) };
+      return { fileKey: fileRef.fileKey, fileName: safeName(fileRef.fileName || 'exam-answer'), contentType: mime(head.ContentType || 'application/octet-stream'), fileSize: Number(head.ContentLength || 0) };
     } catch (_) { return null; }
   }
   const fileId = fileRef && typeof fileRef === 'object' ? fileRef.fileId : fileRef;
