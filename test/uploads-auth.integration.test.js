@@ -35,6 +35,7 @@ test('authenticated upload API integration checks', { skip: !process.env.MONGO_U
   const createdCourses = [];
   const createdSubmissions = [];
   const createdUploadSessions = [];
+  const createdGridFsIds = [];
 
   async function makeUser(overrides = {}) {
     const user = await User.create({
@@ -218,6 +219,32 @@ test('authenticated upload API integration checks', { skip: !process.env.MONGO_U
       await UploadSession.deleteOne({ _id: sessionId });
     });
 
+    await t.test('storage audit returns bounded samples without materializing the GridFS inventory', async () => {
+      const manager = await makeUser({ role: 'manager' });
+      const before = await request('/uploads/storage-audit', manager);
+      assert.equal(before.status, 200);
+      const files = Array.from({ length: 103 }, (_, index) => ({
+        _id: new mongoose.Types.ObjectId(),
+        filename: 'audit-fixture-' + index + '.bin',
+        length: index + 1,
+        contentType: 'application/octet-stream',
+        uploadDate: new Date(),
+        metadata: { kind: 'course' }
+      }));
+      createdGridFsIds.push(...files.map(file => file._id));
+      await mongoose.connection.db.collection('uploads.files').insertMany(files);
+      const after = await request('/uploads/storage-audit', manager);
+      assert.equal(after.status, 200);
+      assert.equal(after.body.auditType, 'read-only');
+      assert.equal(after.body.safety.deletedAnything, false);
+      assert.equal(after.body.safety.modifiedAnything, false);
+      assert.equal(after.body.gridfs.orphanCourseFileCandidateCount - before.body.gridfs.orphanCourseFileCandidateCount, 103);
+      assert.ok(after.body.gridfs.orphanCourseFileCandidates.length <= 100);
+      assert.equal(after.body.gridfs.orphanCandidateSamplesTruncated, true);
+      assert.ok(after.body.gridfs.largestFiles.length <= 15);
+      assert.equal(after.body.gridfs.filesCount - before.body.gridfs.filesCount, 103);
+    });
+
     await t.test('validates declared file size before starting remote storage', async () => {
       const manager = await makeUser({ role: 'manager' });
       const result = await post('/uploads/init', {
@@ -232,7 +259,8 @@ test('authenticated upload API integration checks', { skip: !process.env.MONGO_U
       Exam.deleteMany({ _id: { $in: createdExams } }),
       Course.deleteMany({ _id: { $in: createdCourses } }),
       Submission.deleteMany({ _id: { $in: createdSubmissions } }),
-      UploadSession.deleteMany({ _id: { $in: createdUploadSessions } })
+      UploadSession.deleteMany({ _id: { $in: createdUploadSessions } }),
+      mongoose.connection.db.collection('uploads.files').deleteMany({ _id: { $in: createdGridFsIds } })
     ]);
     await new Promise(resolve => server.close(resolve));
     await mongoose.disconnect();
