@@ -29,6 +29,7 @@ const MAX_UPLOAD_BYTES = Number(process.env.MAX_UPLOAD_BYTES || 50 * 1024 ** 3);
 const CHUNK_BYTES = 8 * 1024 * 1024;
 const MAX_PARTS = Math.ceil(MAX_UPLOAD_BYTES / CHUNK_BYTES);
 const sessions = new Map();
+const SESSION_TTL_MS = 6 * 60 * 60 * 1000;
 
 function safeName(v) { const slash = String.fromCharCode(92); return String(v || 'download').replaceAll('/', '_').replaceAll(slash, '_').replaceAll(String.fromCharCode(10), '_').replaceAll(String.fromCharCode(13), '_').replaceAll('"', '_').slice(0, 240); }
 async function cleanupUploadSession(s, reason = 'cleanup') {
@@ -51,13 +52,25 @@ async function cleanupUploadSession(s, reason = 'cleanup') {
 function owned(id, userId) {
   const s = sessions.get(String(id));
   if (!s || s.createdBy !== String(userId)) return null;
-  if (Date.now() - s.createdAt > 6 * 60 * 60 * 1000) {
+  if (Date.now() - (s.lastActivityAt || s.createdAt) > SESSION_TTL_MS) {
     sessions.delete(String(id));
     cleanupUploadSession(s, 'expired').catch(err => console.error('[uploads:expiry-cleanup]', err));
     return null;
   }
   return s;
 }
+function sweepExpiredSessions() {
+  const now = Date.now();
+  for (const [id, session] of sessions.entries()) {
+    if (now - (session.lastActivityAt || session.createdAt) > SESSION_TTL_MS) {
+      sessions.delete(id);
+      cleanupUploadSession(session, 'expired').catch(err => console.error('[uploads:expiry-cleanup]', err));
+    }
+  }
+}
+const sessionSweepTimer = setInterval(sweepExpiredSessions, 60 * 1000);
+if (typeof sessionSweepTimer.unref === 'function') sessionSweepTimer.unref();
+
 function mime(v) {
   const s = String(v || 'application/octet-stream').trim().slice(0, 160);
   const parts = s.split('/');
@@ -363,7 +376,7 @@ router.post('/init', async (req, res) => {
       examId: examId ? String(examId) : null,
       questionId: questionId ? String(questionId) : null,
       fileName: filename, fileSize: size, contentType: contentTypeValue,
-      received: 0, nextPart: 1, chunkInProgress: false, completing: false, createdAt: Date.now()
+      received: 0, nextPart: 1, chunkInProgress: false, completing: false, createdAt: Date.now(), lastActivityAt: Date.now()
     });
     res.status(201).json({ uploadId: id, partSizeHint: CHUNK_BYTES, maxParts: MAX_PARTS, storage: 'Tigris' });
   } catch (err) {
@@ -397,6 +410,7 @@ router.put('/chunk', express.raw({ type: 'application/octet-stream', limit: '9mb
     await writeChunk(s.stream, req.body);
     s.received += req.body.length;
     s.nextPart += 1;
+    s.lastActivityAt = Date.now();
     res.json({ ok: true, partNumber: part, bytesReceived: s.received });
   } catch (err) {
     console.error('[uploads:chunk]', err);
