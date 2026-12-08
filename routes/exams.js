@@ -68,7 +68,7 @@ router.get('/', requireAuth, requireApproved, async (req, res) => {
 router.post('/:id/submit', requireAuth, requireRole('student'), requireApproved, async (req, res) => {
   try {
     const exam = await Exam.findById(req.params.id);
-    if (!exam) return res.status(404).json({ error: 'Exam not found' });
+    if (!exam || exam.level !== req.user.level || exam.instrument !== req.user.instrument) return res.status(404).json({ error: 'Exam not found for your assigned level and instrument' });
 
     const existing = await Submission.findOne({ examId: exam._id, studentId: req.user._id });
     if (existing) return res.status(409).json({ error: 'You have already submitted this exam' });
@@ -100,13 +100,14 @@ router.post('/:id/submit', requireAuth, requireRole('student'), requireApproved,
         hasFileQuestion = true;
         const file = fileAnswers.find(f => String(f.questionId) === String(q._id));
         let verified = null;
-        if (file && file.fileId) {
-          verified = await verifyExamAnswerFile(file.fileId, req.user._id, exam._id, q._id);
+        if (file && (file.fileKey || file.fileId)) {
+          verified = await verifyExamAnswerFile(file, req.user._id, exam._id, q._id);
           if (!verified) return res.status(400).json({ error: 'An uploaded exam file is invalid or does not belong to you' });
         }
         answerDocs.push({
           questionId: q._id, type: 'file',
-          fileId: verified ? verified.fileId : null,
+          fileId: verified ? verified.fileId || null : null,
+          fileKey: verified ? verified.fileKey || null : null,
           fileName: verified ? file.fileName : null,
           contentType: verified ? verified.contentType : 'application/octet-stream',
           fileSize: verified ? verified.fileSize : 0,
@@ -132,6 +133,7 @@ router.post('/:id/submit', requireAuth, requireRole('student'), requireApproved,
 
     res.status(201).json(submission);
   } catch (err) {
+    if (err && err.code === 11000) return res.status(409).json({ error: 'You have already submitted this exam' });
     res.status(500).json({ error: err.message });
   }
 });
@@ -189,22 +191,24 @@ router.get('/my-grades', requireAuth, requireRole('student'), async (req, res) =
 });
 
 // --- Download a submitted file answer (manager grading, or the student's own) ---
-router.get('/submissions/:submissionId/file/:questionId', requireAuth, async (req, res) => {
+router.get('/submissions/:submissionId/file/:questionId', requireAuth, requireApproved, async (req, res) => {
   try {
     const submission = await Submission.findById(req.params.submissionId);
     if (!submission) return res.status(404).json({ error: 'Submission not found' });
+    if (!['manager', 'student'].includes(req.user.role)) {
+      return res.status(403).json({ error: 'Not authorized' });
+    }
     if (req.user.role === 'student' && String(submission.studentId) !== String(req.user._id)) {
       return res.status(403).json({ error: 'Not authorized' });
     }
     const ans = submission.answers.find(a => String(a.questionId) === req.params.questionId);
-    if (!ans || !ans.fileId) return res.status(404).json({ error: 'File not found' });
-
-    if (!ans.fileId) return res.status(404).json({ error: 'File not found' });
-    const { getGridFSBucket } = require('../gridfs');
+    if (!ans || (!ans.fileId && !ans.fileKey)) return res.status(404).json({ error: 'File not found' });
     const safeName = String(ans.fileName || 'exam-answer').replaceAll('/', '_').replaceAll(String.fromCharCode(92), '_').replaceAll(String.fromCharCode(10), '_').replaceAll(String.fromCharCode(13), '_').replaceAll('"', '_');
     res.set('Content-Type', ans.contentType || 'application/octet-stream');
     res.set('Content-Disposition', "attachment; filename*=UTF-8''" + encodeURIComponent(safeName));
-    const stream = getGridFSBucket().openDownloadStream(ans.fileId);
+    const stream = ans.fileKey
+      ? (await require('../storage/tigris').getObject(ans.fileKey)).Body
+      : require('../gridfs').getGridFSBucket().openDownloadStream(ans.fileId);
     stream.on('error', err => {
       console.error('[exams:answer-download]', err);
       if (!res.headersSent) res.status(404).json({ error: 'Stored exam answer could not be found.' });

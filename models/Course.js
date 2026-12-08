@@ -9,6 +9,7 @@ const courseSchema = new mongoose.Schema({
   // File stored in GridFS (persists across Railway restarts, unlike local disk)
   fileId: { type: mongoose.Schema.Types.ObjectId, default: null },
   fileKey: { type: String, default: null },
+  uploadSessionId: { type: String, default: null, unique: true, sparse: true },
   contentType: { type: String, default: 'application/octet-stream' },
   fileName: { type: String, required: true },
   fileType: { type: String, default: '' },

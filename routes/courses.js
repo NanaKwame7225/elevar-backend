@@ -59,7 +59,7 @@ router.get('/:id/view-url', requireAuth, requireApproved, async (req, res) => {
     if (course.level !== req.user.level || course.instrument !== req.user.instrument) {
       return res.status(403).json({ error: 'This material is not assigned to your level/instrument' });
     }
-    if (!course.fileId) return res.status(415).json({ error: 'This older external file cannot be securely previewed yet. Please ask the manager to re-upload it.' });
+    if (!course.fileId && !course.fileKey) return res.status(415).json({ error: 'This older external file cannot be securely previewed yet. Please ask the manager to re-upload it.' });
     const token = jwt.sign({ purpose: 'course-view', courseId: String(course._id), userId: String(req.user._id) }, require('../middleware/auth').JWT_SECRET, { expiresIn: '1h' });
     res.json({ url: '/api/courses/' + course._id + '/view?token=' + encodeURIComponent(token), fileName: course.fileName, contentType: course.contentType || course.fileType || 'application/octet-stream' });
   } catch (err) {
@@ -80,16 +80,17 @@ router.get('/:id/view', async (req, res) => {
       return res.status(403).json({ error: 'Student account is not authorized to view this lesson' });
     }
     const course = await Course.findById(req.params.id);
-    if (!course || !course.fileId) return res.status(404).json({ error: 'Lesson file not found' });
+    if (!course || (!course.fileId && !course.fileKey)) return res.status(404).json({ error: 'Lesson file not found' });
     if (String(course._id) !== claims.courseId) return res.status(403).json({ error: 'Lesson permission mismatch' });
     if (course.level !== student.level || course.instrument !== student.instrument) {
       return res.status(403).json({ error: 'This lesson is no longer assigned to this student' });
     }
-    const bucket = getGridFSBucket();
-    const file = await bucket.find({ _id: course.fileId }).next();
+    const file = course.fileKey
+      ? await require('../storage/tigris').headObject(course.fileKey)
+      : await getGridFSBucket().find({ _id: course.fileId }).next();
     if (!file) return res.status(404).json({ error: 'Stored lesson file not found' });
-    const size = Number(file.length || 0);
-    const type = course.contentType || course.fileType || file.contentType || 'application/octet-stream';
+    const size = Number(course.fileKey ? file.ContentLength || 0 : file.length || 0);
+    const type = course.contentType || course.fileType || (course.fileKey ? file.ContentType : file.contentType) || 'application/octet-stream';
     const safePreview = type === 'application/pdf' || type.startsWith('video/') || type.startsWith('audio/') || ['image/png','image/jpeg','image/gif','image/webp'].includes(type);
     if (!safePreview) return res.status(415).json({ error: 'This file format is not supported for secure in-browser viewing. Ask the manager to upload a PDF or supported media format.' });
     const safeName = String(course.fileName || 'lesson').split('/').join('_').split(String.fromCharCode(92)).join('_').split(String.fromCharCode(13)).join('_').split(String.fromCharCode(10)).join('_').split('"').join('_');
@@ -110,7 +111,9 @@ router.get('/:id/view', async (req, res) => {
       res.set('Content-Length', String(size));
     }
     res.status(status);
-    const stream = bucket.openDownloadStream(course.fileId, { start, end: end + 1 });
+    const stream = course.fileKey
+      ? (await require('../storage/tigris').getObject(course.fileKey, range ? 'bytes=' + start + '-' + end : undefined)).Body
+      : getGridFSBucket().openDownloadStream(course.fileId, { start, end: end + 1 });
     stream.on('error', err => { console.error('[courses:view]', err); if (!res.headersSent) res.status(404).end(); else res.destroy(err); });
     stream.pipe(res);
   } catch (err) {
@@ -130,7 +133,7 @@ router.post('/:id/download-access/:studentId', requireAuth, requireApproved, req
     if (!course) return res.status(404).json({ error: 'Course not found' });
     if (!student || student.role !== 'student' || student.status !== 'approved') return res.status(404).json({ error: 'Approved student not found' });
     if (course.level !== student.level || course.instrument !== student.instrument) return res.status(400).json({ error: 'Student must be assigned to this course level and instrument before download access can be granted.' });
-    if (!course.fileId) return res.status(400).json({ error: 'This material is not available for secure download.' });
+    if (!course.fileId && !course.fileKey) return res.status(400).json({ error: 'This material is not available for secure download.' });
     if (!Array.isArray(course.downloadAccess)) course.downloadAccess = [];
     if (!course.downloadAccess.some(id => String(id) === String(student._id))) course.downloadAccess.push(student._id);
     await course.save();
@@ -182,12 +185,13 @@ router.get('/:id/download', requireAuth, requireApproved, async (req, res) => {
       if (req.user.role !== 'student' || !assigned || !granted) return res.status(403).json({ error: 'A manager has not granted download access to this material.' });
     }
 
-    if (!course.fileId) return res.status(404).json({ error: 'This file is not available in academy storage.' });
-    const bucket = getGridFSBucket();
+    if (!course.fileId && !course.fileKey) return res.status(404).json({ error: 'This file is not available in academy storage.' });
     const safeName = String(course.fileName || 'course-material').replace(/[\\/\\r\\n"]/g, '_');
     res.set('Content-Type', course.contentType || course.fileType || 'application/octet-stream');
     res.set('Content-Disposition', "attachment; filename*=UTF-8''" + encodeURIComponent(safeName));
-    const stream = bucket.openDownloadStream(course.fileId);
+    const stream = course.fileKey
+      ? (await require('../storage/tigris').getObject(course.fileKey)).Body
+      : getGridFSBucket().openDownloadStream(course.fileId);
     stream.on('error', err => {
       console.error('[courses:download]', err);
       if (!res.headersSent) res.status(404).json({ error: 'Stored file could not be found.' });
