@@ -27,11 +27,6 @@ jobs:
           COM_ADOBE_TESTING_S3MOCK_STORE_INITIAL_BUCKETS: elevar-storage-test
         ports:
           - 9090:9090
-        options: >-
-          --health-cmd "wget --spider -q http://localhost:9090/favicon.ico || exit 1"
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 20
     env:
       MONGO_URI: mongodb://127.0.0.1:27017/elevar_storage_test
       S3_ENDPOINT: http://127.0.0.1:9090
