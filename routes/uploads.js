@@ -20,56 +20,41 @@ const { pipeline } = require('stream/promises');
 const ffmpegPath = require('ffmpeg-static');
 const sharp = require('sharp');
 const { PDFDocument, StandardFonts, rgb, degrees } = require('pdf-lib');
-const { beginTigrisUpload, removeTigris } = require('../storage/file-store');
+const { removeTigris } = require('../storage/file-store');
 const { uploadFile: uploadTigrisFile, newObjectKey: newTigrisObjectKey, isConfigured: isTigrisConfigured } = require('../storage/tigris');
 const { headObject: tigrisHead } = require('../storage/tigris');
-const { writeChunk, endUploadStream, isValidPartsManifest } = require('../storage/upload-session');
+const { isValidPartsManifest } = require('../storage/upload-session');
+const UploadSession = require('../models/UploadSession');
+const { createMultipart, uploadPart, completeMultipart, abortMultipart } = require('../storage/tigris-multipart');
 
 const MAX_UPLOAD_BYTES = Number(process.env.MAX_UPLOAD_BYTES || 50 * 1024 ** 3);
 const CHUNK_BYTES = 8 * 1024 * 1024;
 const MAX_PARTS = Math.ceil(MAX_UPLOAD_BYTES / CHUNK_BYTES);
-const sessions = new Map();
 const SESSION_TTL_MS = 6 * 60 * 60 * 1000;
+const CHUNK_LOCK_MS = 2 * 60 * 1000;
 
 function safeName(v) { const slash = String.fromCharCode(92); return String(v || 'download').replaceAll('/', '_').replaceAll(slash, '_').replaceAll(String.fromCharCode(10), '_').replaceAll(String.fromCharCode(13), '_').replaceAll('"', '_').slice(0, 240); }
-async function cleanupUploadSession(s, reason = 'cleanup') {
-  if (!s) return;
-  try { if (s.stream && !s.stream.destroyed) s.stream.destroy(); } catch (_) {}
-  // Wait for the S3 multipart helper to stop before deleting the final object;
-  // otherwise a late completion could recreate an object after cleanup.
-  if (s.uploadDone && typeof s.uploadDone.then === 'function') await s.uploadDone.catch(() => {});
-  if (s.storage === 'tigris') {
-    const keys = [...new Set([s.fileKey, s.originalFileKey].filter(Boolean))];
-    await Promise.all(keys.map(key => removeTigris(key).catch(err => {
-      console.error('[uploads:cleanup]', reason, key, err.message);
-    })));
-  } else if (s.storage === 'gridfs' && s.fileId) {
-    await getGridFSBucket().delete(s.fileId).catch(err => {
-      console.error('[uploads:cleanup]', reason, String(s.fileId), err.message);
+async function cleanupUploadSession(session, reason = 'cleanup') {
+  if (!session) return;
+  if (session.storageUploadId && session.fileKey) {
+    await abortMultipart(session.fileKey, session.storageUploadId).catch(err => {
+      console.error('[uploads:multipart-cleanup]', reason, session.fileKey, err.message);
     });
   }
+  await UploadSession.deleteOne({ _id: session._id }).catch(err => {
+    console.error('[uploads:session-cleanup]', reason, err.message);
+  });
 }
-function owned(id, userId) {
-  const s = sessions.get(String(id));
-  if (!s || s.createdBy !== String(userId)) return null;
-  if (Date.now() - (s.lastActivityAt || s.createdAt) > SESSION_TTL_MS) {
-    sessions.delete(String(id));
-    cleanupUploadSession(s, 'expired').catch(err => console.error('[uploads:expiry-cleanup]', err));
+async function findOwnedSession(id, userId) {
+  if (!id) return null;
+  const session = await UploadSession.findOne({ _id: String(id), ownerId: userId });
+  if (!session) return null;
+  if (Date.now() - new Date(session.lastActivityAt || session.createdAt).getTime() > SESSION_TTL_MS) {
+    await cleanupUploadSession(session, 'expired');
     return null;
   }
-  return s;
+  return session;
 }
-function sweepExpiredSessions() {
-  const now = Date.now();
-  for (const [id, session] of sessions.entries()) {
-    if (!session.completing && now - (session.lastActivityAt || session.createdAt) > SESSION_TTL_MS) {
-      sessions.delete(id);
-      cleanupUploadSession(session, 'expired').catch(err => console.error('[uploads:expiry-cleanup]', err));
-    }
-  }
-}
-const sessionSweepTimer = setInterval(sweepExpiredSessions, 60 * 1000);
-if (typeof sessionSweepTimer.unref === 'function') sessionSweepTimer.unref();
 
 function mime(v) {
   const s = String(v || 'application/octet-stream').trim().slice(0, 160);
@@ -355,130 +340,158 @@ router.post('/init', async (req, res) => {
     if (kind === 'course' && req.user.role === 'trainer' && String(instrument) !== String(req.user.instrument)) return res.status(403).json({ error: 'Trainers can only upload materials for their assigned instrument.' });
     if (kind === 'course' && isVideoFile(fileName, contentType) && size > MAX_WATERMARK_VIDEO_BYTES) return res.status(413).json({ error: 'Videos must be 2 GB or smaller for automatic permanent watermarking. Please compress the video and upload again.' });
     if (kind === 'course' && isPdfFile(fileName, contentType) && size > MAX_WATERMARK_DOCUMENT_BYTES) return res.status(413).json({ error: 'PDF documents must be 250 MB or smaller for automatic permanent watermarking.' });
-
     if (!isTigrisConfigured()) return res.status(503).json({ error: 'Tigris storage is not configured. Uploads are temporarily unavailable.' });
 
     const id = crypto.randomUUID();
     const filename = safeName(fileName);
     const contentTypeValue = mime(contentType);
+    const fileKey = newTigrisObjectKey(kind === 'exam-answer' ? 'exam-answers' : 'course-materials');
     const metadata = {
       uploadedBy: String(req.user._id), kind,
       ...(examId ? { examId: String(examId), questionId: String(questionId) } : {})
     };
-    // All new files enter Tigris. Video/PDF course assets are watermarked from a
-    // temporary local copy before the original object is replaced.
-    const tigrisUpload = beginTigrisUpload(kind === 'exam-answer' ? 'exam-answers' : 'course-materials', contentTypeValue, metadata);
-    const stream = tigrisUpload.stream;
-    sessions.set(id, {
-      id, stream, fileId: null, fileKey: tigrisUpload.key, originalFileKey: tigrisUpload.key,
-      uploadDone: tigrisUpload.done, storage: 'tigris', createdBy: String(req.user._id), kind,
-      title, description: description || '', level, instrument,
-      examId: examId ? String(examId) : null,
-      questionId: questionId ? String(questionId) : null,
-      fileName: filename, fileSize: size, contentType: contentTypeValue,
-      received: 0, nextPart: 1, chunkInProgress: false, completing: false, createdAt: Date.now(), lastActivityAt: Date.now()
-    });
-    res.status(201).json({ uploadId: id, partSizeHint: CHUNK_BYTES, maxParts: MAX_PARTS, storage: 'Tigris' });
+    const storageUploadId = await createMultipart(fileKey, contentTypeValue, metadata);
+    try {
+      await UploadSession.create({
+        _id: id, ownerId: req.user._id, storageUploadId, fileKey, kind,
+        title, description: description || '', level, instrument,
+        examId: examId ? String(examId) : null, questionId: questionId ? String(questionId) : null,
+        fileName: filename, fileSize: size, contentType: contentTypeValue,
+        received: 0, nextPart: 1, parts: [], lastActivityAt: new Date()
+      });
+    } catch (err) {
+      await abortMultipart(fileKey, storageUploadId).catch(() => {});
+      throw err;
+    }
+    res.status(201).json({ uploadId: id, partSizeHint: CHUNK_BYTES, maxParts: MAX_PARTS, storage: 'Tigris', resumable: true });
   } catch (err) {
     console.error('[uploads:init]', err);
     res.status(500).json({ error: err.message || 'Could not start upload' });
   }
 });
 
-router.post('/part-url', (req, res) => {
-  const { uploadId, partNumber } = req.body || {};
-  const s = owned(uploadId, req.user._id);
-  const part = Number(partNumber);
-  if (!s) return res.status(404).json({ error: 'Upload session not found' });
-  if (s.completing) return res.status(409).json({ error: 'This upload is already being completed.' });
-  if (s.chunkInProgress) return res.status(409).json({ error: 'The previous chunk is still being saved.' });
-  if (!Number.isInteger(part) || part !== s.nextPart || part > MAX_PARTS) return res.status(400).json({ error: 'Chunks must be uploaded in order' });
-  res.json({ url: '/uploads/chunk?uploadId=' + encodeURIComponent(uploadId) + '&partNumber=' + part });
+router.post('/part-url', async (req, res) => {
+  try {
+    const { uploadId, partNumber } = req.body || {};
+    const s = await findOwnedSession(uploadId, req.user._id);
+    const part = Number(partNumber);
+    if (!s) return res.status(404).json({ error: 'Upload session not found' });
+    if (s.status !== 'active') return res.status(409).json({ error: 'This upload is already being completed.' });
+    if (s.chunkLockUntil && new Date(s.chunkLockUntil).getTime() > Date.now()) return res.status(409).json({ error: 'The previous chunk is still being saved.' });
+    if (!Number.isInteger(part) || part !== s.nextPart || part > MAX_PARTS) return res.status(400).json({ error: 'Chunks must be uploaded in order' });
+    res.json({ url: '/uploads/chunk?uploadId=' + encodeURIComponent(uploadId) + '&partNumber=' + part });
+  } catch (err) {
+    console.error('[uploads:part-url]', err);
+    res.status(500).json({ error: 'Could not prepare upload part' });
+  }
 });
 
 router.put('/chunk', express.raw({ type: 'application/octet-stream', limit: '9mb' }), async (req, res) => {
-  const s = owned(req.query.uploadId, req.user._id);
-  const part = Number(req.query.partNumber);
-  if (!s) return res.status(404).json({ error: 'Upload session not found' });
-  if (s.completing) return res.status(409).json({ error: 'This upload is already being completed.' });
-  if (s.chunkInProgress) return res.status(409).json({ error: 'Another chunk is still being saved.' });
-  if (!Buffer.isBuffer(req.body) || req.body.length < 1 || req.body.length > CHUNK_BYTES) return res.status(400).json({ error: 'Each chunk must be between 1 byte and 8 MiB.' });
-  if (!Number.isInteger(part) || part !== s.nextPart || part > MAX_PARTS) return res.status(409).json({ error: 'Chunk is out of sequence.' });
-  if (s.received + req.body.length > s.fileSize) return res.status(413).json({ error: 'Uploaded data exceeds the declared file size.' });
-  s.chunkInProgress = true;
+  let session;
+  let lockAcquired = false;
   try {
-    await writeChunk(s.stream, req.body);
-    s.received += req.body.length;
-    s.nextPart += 1;
-    s.lastActivityAt = Date.now();
-    res.json({ ok: true, partNumber: part, bytesReceived: s.received });
+    const id = String(req.query.uploadId || '');
+    const part = Number(req.query.partNumber);
+    session = await findOwnedSession(id, req.user._id);
+    if (!session) return res.status(404).json({ error: 'Upload session not found or expired' });
+    if (session.status !== 'active') return res.status(409).json({ error: 'This upload is already being completed.' });
+    if (!Buffer.isBuffer(req.body) || req.body.length < 1 || req.body.length > CHUNK_BYTES) return res.status(400).json({ error: 'Each chunk must be between 1 byte and 8 MiB.' });
+    if (!Number.isInteger(part) || part !== session.nextPart || part > MAX_PARTS) return res.status(409).json({ error: 'Chunk is out of sequence.' });
+    if (session.received + req.body.length > session.fileSize) return res.status(413).json({ error: 'Uploaded data exceeds the declared file size.' });
+
+    const now = new Date();
+    const locked = await UploadSession.findOneAndUpdate({
+      _id: id, ownerId: req.user._id, status: 'active', nextPart: part,
+      $or: [{ chunkLockUntil: null }, { chunkLockUntil: { $lte: now } }]
+    }, { $set: { chunkLockUntil: new Date(Date.now() + CHUNK_LOCK_MS) } }, { new: true });
+    if (!locked) return res.status(409).json({ error: 'Another chunk is being saved or the upload state has changed. Retry this part.' });
+    lockAcquired = true;
+
+    const savedPart = await uploadPart(locked.fileKey, locked.storageUploadId, part, req.body);
+    const updated = await UploadSession.findOneAndUpdate({
+      _id: id, ownerId: req.user._id, status: 'active', nextPart: part
+    }, {
+      $push: { parts: savedPart },
+      $inc: { received: req.body.length, nextPart: 1 },
+      $set: { chunkLockUntil: null, lastActivityAt: new Date() }
+    }, { new: true });
+    if (!updated) throw new Error('Upload session changed before the uploaded part could be recorded.');
+    res.json({ ok: true, partNumber: part, bytesReceived: updated.received });
   } catch (err) {
     console.error('[uploads:chunk]', err);
-    sessions.delete(String(s.id));
-    await cleanupUploadSession(s, 'chunk-failed');
-    res.status(500).json({ error: 'Could not save this file chunk' });
-  } finally {
-    s.chunkInProgress = false;
+    if (lockAcquired && session) await UploadSession.updateOne({ _id: session._id }, { $set: { chunkLockUntil: null } }).catch(() => {});
+    res.status(500).json({ error: 'Could not save this file chunk. Retry the same part number.' });
   }
 });
 
 router.post('/complete', async (req, res) => {
   const { uploadId, parts } = req.body || {};
-  const s = owned(uploadId, req.user._id);
-  if (!s) return res.status(404).json({ error: 'Upload session not found or expired' });
-  if (s.chunkInProgress) return res.status(409).json({ error: 'Wait for the current chunk to finish before completing the upload.' });
-  if (s.completing) return res.status(409).json({ error: 'This upload is already being completed.' });
+  let s;
   try {
-    if (s.received !== s.fileSize) return res.status(400).json({ error: 'Upload incomplete: received ' + s.received + ' of ' + s.fileSize + ' bytes.' });
-    if (!isValidPartsManifest(parts, s.nextPart - 1)) {
-      return res.status(400).json({ error: 'Invalid upload manifest' });
+    s = await findOwnedSession(uploadId, req.user._id);
+    if (!s) return res.status(404).json({ error: 'Upload session not found or expired' });
+    if (s.status === 'active') {
+      if (s.chunkLockUntil && new Date(s.chunkLockUntil).getTime() > Date.now()) return res.status(409).json({ error: 'Wait for the current chunk to finish before completing the upload.' });
+      if (s.received !== s.fileSize) return res.status(400).json({ error: 'Upload incomplete: received ' + s.received + ' of ' + s.fileSize + ' bytes.' });
+      if (!isValidPartsManifest(parts, s.nextPart - 1)) return res.status(400).json({ error: 'Invalid upload manifest' });
+      const claimed = await UploadSession.findOneAndUpdate({
+        _id: s._id, ownerId: req.user._id, status: 'active',
+        $or: [{ chunkLockUntil: null }, { chunkLockUntil: { $lte: new Date() } }]
+      }, { $set: { status: 'completing', chunkLockUntil: null } }, { new: true });
+      if (!claimed) return res.status(409).json({ error: 'Upload state changed. Please retry completion.' });
+      s = claimed;
     }
-    s.completing = true;
-    await endUploadStream(s.stream);
-    if (s.uploadDone) await s.uploadDone;
-    sessions.delete(String(uploadId));
+    // If the process restarted after S3 completed but before the database record
+    // was finalized, HEAD allows safe recovery without requiring the old process.
+    let objectExists = false;
+    try {
+      const head = await tigrisHead(s.fileKey);
+      objectExists = Number(head.ContentLength) === Number(s.fileSize);
+      if (!objectExists) throw new Error('Completed Tigris object has an unexpected size.');
+    } catch (headError) {
+      if (headError && (headError.name === 'NotFound' || headError.name === 'NoSuchKey' || headError.$metadata && headError.$metadata.httpStatusCode === 404)) {
+        objectExists = false;
+      } else if (headError && headError.message === 'Completed Tigris object has an unexpected size.') {
+        throw headError;
+      } else {
+        throw headError;
+      }
+    }
+    if (!objectExists) await completeMultipart(s.fileKey, s.storageUploadId, s.parts);
 
     if (s.kind === 'exam-answer') {
+      await UploadSession.deleteOne({ _id: s._id });
       return res.json({ ok: true, fileRef: {
         fileKey: s.fileKey, fileName: s.fileName, fileSize: s.fileSize,
         contentType: s.contentType, questionId: s.questionId
       } });
     }
 
-    const originalUploadedFileId = s.fileId;
     const originalUploadedFileKey = s.fileKey;
     const uploadMime = String(s.contentType || '').toLowerCase();
     const isPdf = isPdfFile(s.fileName, uploadMime);
     const isVideo = isVideoFile(s.fileName, uploadMime);
     if (isVideo) {
-      const processed = await watermarkVideo(s.fileId, s.fileName, req.user._id, s.fileKey);
-      s.fileId = processed.fileId;
-      s.fileKey = processed.fileKey;
-      s.fileName = processed.fileName;
-      s.fileSize = processed.fileSize;
-      s.contentType = processed.contentType;
+      const processed = await watermarkVideo(null, s.fileName, req.user._id, s.fileKey);
+      s.fileKey = processed.fileKey; s.fileName = processed.fileName;
+      s.fileSize = processed.fileSize; s.contentType = processed.contentType;
+      await s.save();
     } else if (isPdf) {
-      const processed = await watermarkPdf(s.fileId, s.fileName, req.user._id, s.fileKey);
-      s.fileId = processed.fileId;
-      s.fileKey = processed.fileKey;
-      s.fileName = processed.fileName;
-      s.fileSize = processed.fileSize;
-      s.contentType = processed.contentType;
+      const processed = await watermarkPdf(null, s.fileName, req.user._id, s.fileKey);
+      s.fileKey = processed.fileKey; s.fileName = processed.fileName;
+      s.fileSize = processed.fileSize; s.contentType = processed.contentType;
+      await s.save();
     }
 
     const course = await Course.create({
       title: s.title, description: s.description, level: s.level, instrument: s.instrument,
-      fileId: s.fileId, fileKey: s.fileKey, fileName: s.fileName,
+      fileId: null, fileKey: s.fileKey, fileName: s.fileName,
       fileSize: s.fileSize, contentType: s.contentType, fileType: s.contentType,
       uploadedBy: req.user._id,
       trainerId: req.user.role === 'trainer' ? req.user._id : null
     });
-    if ((isVideo || isPdf) && originalUploadedFileKey && s.fileKey !== originalUploadedFileKey) {
-      await removeTigris(originalUploadedFileKey).catch(err => console.error('[uploads:original-cleanup]', err.message));
-    }
-    if ((isVideo || isPdf) && originalUploadedFileId) {
-      await getGridFSBucket().delete(originalUploadedFileId).catch(err => console.error('[uploads:original-cleanup]', err.message));
-    }
+    if (s.fileKey !== originalUploadedFileKey) await removeTigris(originalUploadedFileKey).catch(err => console.error('[uploads:original-cleanup]', err.message));
+    await UploadSession.deleteOne({ _id: s._id });
     try {
       const students = await User.find({ role: 'student', status: 'approved', level: course.level, instrument: course.instrument }).select('phone');
       const recipients = students.map(x => x.phone).filter(Boolean);
@@ -487,20 +500,20 @@ router.post('/complete', async (req, res) => {
     res.json({ ok: true, course });
   } catch (err) {
     console.error('[uploads:complete]', err);
-    sessions.delete(String(uploadId));
-    await cleanupUploadSession(s, 'completion-failed');
-    res.status(500).json({ error: err.message || 'Could not complete upload' });
+    res.status(500).json({ error: err.message || 'Could not complete upload. The session is retained so completion can be retried.' });
   }
 });
 
 router.post('/abort', async (req, res) => {
-  const s = owned(req.body && req.body.uploadId, req.user._id);
-  if (s && s.completing) return res.status(409).json({ error: 'This upload is already being completed and cannot be cancelled now.' });
-  if (s) {
-    sessions.delete(String(s.id));
-    await cleanupUploadSession(s, 'user-abort');
+  try {
+    const s = await findOwnedSession(req.body && req.body.uploadId, req.user._id);
+    if (s && s.status === 'completing') return res.status(409).json({ error: 'This upload is already being completed and cannot be cancelled now.' });
+    if (s) await cleanupUploadSession(s, 'user-abort');
+    res.json({ ok: true });
+  } catch (err) {
+    console.error('[uploads:abort]', err);
+    res.status(500).json({ error: 'Could not abort upload' });
   }
-  res.json({ ok: true });
 });
 
 async function courseDownloadUrl(req, res) {
