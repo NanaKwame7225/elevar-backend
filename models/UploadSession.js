@@ -23,5 +23,5 @@ const uploadSessionSchema = new mongoose.Schema({
   lastActivityAt: { type: Date, default: Date.now, index: true }
 }, { timestamps: true, versionKey: false });
 
-uploadSessionSchema.index({ lastActivityAt: 1 }, { expireAfterSeconds: 21600 });
+// Sessions are cleaned by the application so their remote multipart uploads can be aborted first.
 module.exports = mongoose.models.UploadSession || mongoose.model('UploadSession', uploadSessionSchema);
