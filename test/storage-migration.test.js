@@ -23,6 +23,7 @@ test('metadata preserves source identity and checksum without unsafe values', ()
   assert.equal(meta.sha256, 'deadbeef');
   assert.equal(meta.kind, 'course');
   assert.equal(meta.uploadedby, 'u1');
+  assert.match(meta.sourcefilename, /^[\\x20-\\x7E]+$/);
 });
 test('downloaded target hashing reports bytes and SHA-256', async () => {
   const data = Buffer.from('Elevar Music Academy');
