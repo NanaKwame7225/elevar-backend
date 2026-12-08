@@ -5,10 +5,13 @@ const crypto = require('node:crypto');
 const { parseArgs, targetKey, safeMetadata, hashObject, isNotFoundError } = require('../scripts/migrate-gridfs-to-tigris');
 
 test('migration defaults to read-only dry-run', () => {
-  assert.deepEqual(parseArgs([]), { execute: false, manifest: null });
+  assert.deepEqual(parseArgs([]), { execute: false, manifest: null, maxFiles: 10000, maxBytes: 100 * 1024 ** 3 });
 });
-test('execute mode must be explicitly requested', () => {
+test('execute mode must be explicitly requested and limits are configurable', () => {
   assert.equal(parseArgs(['--execute']).execute, true);
+  assert.equal(parseArgs(['--max-files=25', '--max-bytes=4096']).maxFiles, 25);
+  assert.equal(parseArgs(['--max-files=25', '--max-bytes=4096']).maxBytes, 4096);
+  assert.throws(() => parseArgs(['--max-files=0']), /positive safe integer/);
 });
 test('manifest path is parsed and unknown options are rejected', () => {
   assert.equal(parseArgs(['--manifest=/tmp/report.json']).manifest, '/tmp/report.json');
