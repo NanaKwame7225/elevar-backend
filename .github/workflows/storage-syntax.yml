@@ -23,6 +23,7 @@ jobs:
           node --check server.js
           node --check storage/tigris.js
           node --check storage/file-store.js
+          node --check storage/upload-session.js
           node --check routes/uploads.js
           node --check routes/courses.js
           node --check routes/exams.js
