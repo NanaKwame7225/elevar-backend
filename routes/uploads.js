@@ -31,12 +31,21 @@ const MAX_UPLOAD_BYTES = Number(process.env.MAX_UPLOAD_BYTES || 50 * 1024 ** 3);
 const CHUNK_BYTES = 8 * 1024 * 1024;
 const MAX_PARTS = Math.ceil(MAX_UPLOAD_BYTES / CHUNK_BYTES);
 const SESSION_TTL_MS = 6 * 60 * 60 * 1000;
+const COMPLETED_SESSION_TTL_MS = 24 * 60 * 60 * 1000;
 const CHUNK_LOCK_MS = 10 * 60 * 1000;
 const MIN_MULTIPART_PART_BYTES = 5 * 1024 * 1024;
 const sessionSweepTimer = setInterval(async () => {
   try {
-    const cutoff = new Date(Date.now() - SESSION_TTL_MS);
-    const expired = await UploadSession.find({ status: { $in: ['active', 'completed'] }, lastActivityAt: { $lt: cutoff }, $or: [{ chunkLockUntil: null }, { chunkLockUntil: { $lte: new Date() } }] }).limit(100);
+    const now = new Date();
+    const activeCutoff = new Date(now.getTime() - SESSION_TTL_MS);
+    const completedCutoff = new Date(now.getTime() - COMPLETED_SESSION_TTL_MS);
+    const expired = await UploadSession.find({ $and: [
+      { $or: [
+        { status: 'active', lastActivityAt: { $lt: activeCutoff } },
+        { status: 'completed', lastActivityAt: { $lt: completedCutoff } }
+      ] },
+      { $or: [{ chunkLockUntil: null }, { chunkLockUntil: { $lte: now } }] }
+    ] }).limit(100);
     for (const session of expired) await cleanupUploadSession(session, 'expired');
   } catch (err) {
     console.error('[uploads:expiry-sweep]', err.message);
@@ -64,7 +73,8 @@ async function findOwnedSession(id, userId) {
   if (!id) return null;
   const session = await UploadSession.findOne({ _id: String(id), ownerId: userId });
   if (!session) return null;
-  if (Date.now() - new Date(session.lastActivityAt || session.createdAt).getTime() > SESSION_TTL_MS) {
+  const ttl = session.status === 'completed' ? COMPLETED_SESSION_TTL_MS : SESSION_TTL_MS;
+  if (Date.now() - new Date(session.lastActivityAt || session.createdAt).getTime() > ttl) {
     await cleanupUploadSession(session, 'expired');
     return null;
   }
@@ -462,6 +472,11 @@ router.post('/complete', async (req, res) => {
   try {
     s = await findOwnedSession(uploadId, req.user._id);
     if (!s) return res.status(404).json({ error: 'Upload session not found or expired' });
+    if (s.status === 'completed' && s.kind === 'course') {
+      const course = s.courseId ? await Course.findById(s.courseId) : await Course.findOne({ uploadSessionId: String(s._id) });
+      if (!course) return res.status(404).json({ error: 'Completed course upload record is no longer available.' });
+      return res.json({ ok: true, course });
+    }
     if (s.status === 'completed' && s.kind === 'exam-answer') {
       return res.json({ ok: true, fileRef: {
         fileKey: s.fileKey, fileName: s.fileName, fileSize: s.fileSize,
@@ -511,7 +526,8 @@ router.post('/complete', async (req, res) => {
     if (existingCourse) {
       const originalKey = s.sourceFileKey || s.fileKey;
       if (originalKey && originalKey !== existingCourse.fileKey) await removeTigris(originalKey).catch(err => console.error('[uploads:original-cleanup-retry]', err.message));
-      await UploadSession.deleteOne({ _id: s._id });
+      s.status = 'completed'; s.courseId = existingCourse._id; s.lastActivityAt = new Date();
+      await s.save();
       return res.json({ ok: true, course: existingCourse });
     }
     const originalUploadedFileKey = s.sourceFileKey || s.fileKey;
@@ -537,7 +553,8 @@ router.post('/complete', async (req, res) => {
       uploadedBy: req.user._id, trainerId: req.user.role === 'trainer' ? req.user._id : null
     } }, { new: true, upsert: true, setDefaultsOnInsert: true });
     if (s.fileKey !== originalUploadedFileKey) await removeTigris(originalUploadedFileKey).catch(err => console.error('[uploads:original-cleanup]', err.message));
-    await UploadSession.deleteOne({ _id: s._id });
+    s.status = 'completed'; s.courseId = course._id; s.lastActivityAt = new Date();
+    await s.save();
     try {
       const students = await User.find({ role: 'student', status: 'approved', level: course.level, instrument: course.instrument }).select('phone');
       const recipients = students.map(x => x.phone).filter(Boolean);
