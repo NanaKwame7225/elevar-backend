@@ -3,7 +3,7 @@ const mongoose = require('mongoose');
 const uploadSessionSchema = new mongoose.Schema({
   _id: { type: String },
   ownerId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true, index: true },
-  status: { type: String, enum: ['active', 'completing'], default: 'active', index: true },
+  status: { type: String, enum: ['active', 'completing', 'completed'], default: 'active', index: true },
   storageUploadId: { type: String, required: true },
   fileKey: { type: String, required: true },
   sourceFileKey: { type: String, required: true },
