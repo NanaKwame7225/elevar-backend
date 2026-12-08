@@ -6,6 +6,8 @@ const uploadSessionSchema = new mongoose.Schema({
   status: { type: String, enum: ['active', 'completing'], default: 'active', index: true },
   storageUploadId: { type: String, required: true },
   fileKey: { type: String, required: true },
+  sourceFileKey: { type: String, required: true },
+  watermarked: { type: Boolean, default: false },
   kind: { type: String, enum: ['course', 'exam-answer'], required: true },
   title: String,
   description: { type: String, default: '' },
