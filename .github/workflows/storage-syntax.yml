@@ -30,4 +30,4 @@ jobs:
           node --check models/Submission.js
           node --check scripts/migrate-gridfs-to-tigris.js
       - name: Storage migration unit tests
-        run: node --test test/storage-migration.test.js
+        run: node --test test/storage-migration.test.js test/upload-session.test.js
