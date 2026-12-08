@@ -59,7 +59,7 @@ function safeMetadata(file, checksum) {
     migration: 'gridfs-v1',
     sourcegridfsid: String(file._id),
     sha256: checksum,
-    sourcefilename: String(file.filename || 'unnamed').slice(0, 200).replace(/[^\\x20-\\x7E]/g, '_'),
+    sourcefilename: String(file.filename || 'unnamed').slice(0, 200).replace(/[^\x20-\x7E]/g, '_'),
     sourcecontenttype: String(file.contentType || 'application/octet-stream').slice(0, 160).replace(/[^\\x20-\\x7E]/g, '')
   };
   if (source.kind) metadata.kind = String(source.kind).slice(0, 80);
