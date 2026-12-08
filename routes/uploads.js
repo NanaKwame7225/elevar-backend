@@ -599,7 +599,8 @@ async function verifyExamAnswerFile(fileRef, userId, examId, questionId) {
   if (fileRef && typeof fileRef === 'object' && fileRef.fileKey) {
     try {
       const head = await tigrisHead(fileRef.fileKey);
-      const m = head.Metadata || {};
+      const rawMetadata = head.Metadata || {};
+      const m = Object.fromEntries(Object.entries(rawMetadata).map(([key, value]) => [String(key).toLowerCase(), value]));
       if (m.kind !== 'exam-answer' || m.uploadedby !== String(userId) || m.examid !== String(examId) || m.questionid !== String(questionId)) return null;
       return { fileKey: fileRef.fileKey, fileName: safeName(fileRef.fileName || 'exam-answer'), contentType: mime(head.ContentType || 'application/octet-stream'), fileSize: Number(head.ContentLength || 0) };
     } catch (_) { return null; }
