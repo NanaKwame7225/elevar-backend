@@ -40,7 +40,8 @@ async function listAllParts(key, uploadId) {
 async function completeMultipart(key, uploadId, expectedParts) {
   const parts = await listAllParts(key, uploadId);
   if (!parts.length || parts.length !== expectedParts.length ||
-      parts.some((part, index) => part.PartNumber !== index + 1 || !part.ETag)) {
+      parts.some((part, index) => part.PartNumber !== index + 1 || !part.ETag ||
+        part.ETag !== expectedParts[index].ETag || part.Size !== Number(expectedParts[index].Size))) {
     throw new Error('Tigris multipart parts are incomplete or out of sequence.');
   }
   return getClient().send(new CompleteMultipartUploadCommand({
