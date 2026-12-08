@@ -1,6 +1,9 @@
 name: Actual Tigris application E2E
 
 on:
+  push:
+    branches:
+      - feature/tigris-storage
   workflow_dispatch:
   pull_request:
     branches:
