@@ -44,5 +44,6 @@ jobs:
           node --check models/Course.js
           node --check models/Submission.js
           node --check scripts/migrate-gridfs-to-tigris.js
+          node --check scripts/tigris-auth-check-service.js
       - name: Storage migration and authenticated API tests
         run: node --test test/storage-migration.test.js test/upload-session.test.js test/uploads-auth.integration.test.js test/tigris-multipart.test.js
