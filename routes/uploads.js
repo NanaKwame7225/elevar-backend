@@ -49,7 +49,7 @@ async function cleanupUploadSession(s, reason = 'cleanup') {
 }
 function owned(id, userId) {
   const s = sessions.get(String(id));
-  if (!s || s.createdBy !== String(userId)) return null;
+  if (!s || s.createdBy !== String(userId) || s.completing) return null;
   if (Date.now() - s.createdAt > 6 * 60 * 60 * 1000) {
     sessions.delete(String(id));
     cleanupUploadSession(s, 'expired').catch(err => console.error('[uploads:expiry-cleanup]', err));
@@ -362,7 +362,7 @@ router.post('/init', async (req, res) => {
       examId: examId ? String(examId) : null,
       questionId: questionId ? String(questionId) : null,
       fileName: filename, fileSize: size, contentType: contentTypeValue,
-      received: 0, nextPart: 1, createdAt: Date.now()
+      received: 0, nextPart: 1, chunkInProgress: false, completing: false, createdAt: Date.now()
     });
     res.status(201).json({ uploadId: id, partSizeHint: CHUNK_BYTES, maxParts: MAX_PARTS, storage: 'Tigris' });
   } catch (err) {
@@ -376,6 +376,7 @@ router.post('/part-url', (req, res) => {
   const s = owned(uploadId, req.user._id);
   const part = Number(partNumber);
   if (!s) return res.status(404).json({ error: 'Upload session not found' });
+  if (s.chunkInProgress) return res.status(409).json({ error: 'The previous chunk is still being saved.' });
   if (!Number.isInteger(part) || part !== s.nextPart || part > MAX_PARTS) return res.status(400).json({ error: 'Chunks must be uploaded in order' });
   res.json({ url: '/uploads/chunk?uploadId=' + encodeURIComponent(uploadId) + '&partNumber=' + part });
 });
@@ -384,9 +385,11 @@ router.put('/chunk', express.raw({ type: 'application/octet-stream', limit: '9mb
   const s = owned(req.query.uploadId, req.user._id);
   const part = Number(req.query.partNumber);
   if (!s) return res.status(404).json({ error: 'Upload session not found' });
+  if (s.chunkInProgress) return res.status(409).json({ error: 'Another chunk is still being saved.' });
   if (!Buffer.isBuffer(req.body) || req.body.length < 1 || req.body.length > CHUNK_BYTES) return res.status(400).json({ error: 'Each chunk must be between 1 byte and 8 MiB.' });
   if (!Number.isInteger(part) || part !== s.nextPart || part > MAX_PARTS) return res.status(409).json({ error: 'Chunk is out of sequence.' });
   if (s.received + req.body.length > s.fileSize) return res.status(413).json({ error: 'Uploaded data exceeds the declared file size.' });
+  s.chunkInProgress = true;
   try {
     await new Promise((resolve, reject) => {
       let callbackDone = false;
@@ -420,7 +423,11 @@ router.put('/chunk', express.raw({ type: 'application/octet-stream', limit: '9mb
     res.json({ ok: true, partNumber: part, bytesReceived: s.received });
   } catch (err) {
     console.error('[uploads:chunk]', err);
+    sessions.delete(String(s.id));
+    await cleanupUploadSession(s, 'chunk-failed');
     res.status(500).json({ error: 'Could not save this file chunk' });
+  } finally {
+    s.chunkInProgress = false;
   }
 });
 
@@ -428,11 +435,14 @@ router.post('/complete', async (req, res) => {
   const { uploadId, parts } = req.body || {};
   const s = owned(uploadId, req.user._id);
   if (!s) return res.status(404).json({ error: 'Upload session not found or expired' });
+  if (s.chunkInProgress) return res.status(409).json({ error: 'Wait for the current chunk to finish before completing the upload.' });
+  if (s.completing) return res.status(409).json({ error: 'This upload is already being completed.' });
   try {
     if (s.received !== s.fileSize) return res.status(400).json({ error: 'Upload incomplete: received ' + s.received + ' of ' + s.fileSize + ' bytes.' });
     if (!Array.isArray(parts) || parts.length !== s.nextPart - 1 || parts.some((p, i) => Number(p.PartNumber) !== i + 1)) {
       return res.status(400).json({ error: 'Invalid upload manifest' });
     }
+    s.completing = true;
     await new Promise((resolve, reject) => {
       s.stream.once('error', reject);
       s.stream.end(resolve);
