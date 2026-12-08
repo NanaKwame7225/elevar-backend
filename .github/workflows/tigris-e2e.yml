@@ -31,7 +31,7 @@ jobs:
     env:
       MONGO_URI: mongodb://127.0.0.1:27017/elevar_tigris_e2e
       S3_ENDPOINT: https://t3.storage.dev
-      S3_BUCKET: elevar-staging-e2e
+      S3_BUCKET: elevar-lesson-files
       S3_ACCESS_KEY_ID: ${{ secrets.S3_ACCESS_KEY_ID }}
       S3_SECRET_ACCESS_KEY: ${{ secrets.S3_SECRET_ACCESS_KEY }}
       S3_REGION: auto
