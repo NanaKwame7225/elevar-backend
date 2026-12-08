@@ -182,6 +182,10 @@ test('authenticated upload API integration checks', { skip: !process.env.MONGO_U
       assert.equal(restored.received, 12);
       assert.equal(restored.nextPart, 2);
       assert.equal(restored.parts[0].ETag, '"persisted-etag"');
+      const status = await request('/uploads/status/' + sessionId, owner);
+      assert.equal(status.status, 200);
+      assert.equal(status.body.bytesReceived, 12);
+      assert.equal(status.body.nextPart, 2);
       await UploadSession.deleteOne({ _id: sessionId });
     });
 
