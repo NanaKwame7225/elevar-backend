@@ -13,18 +13,26 @@ const jwt = require('jsonwebtoken');
 const express = require('express');
 const User = require('../models/User');
 const Exam = require('../models/Exam');
+const Course = require('../models/Course');
+const Submission = require('../models/Submission');
 const { uploadsRouter } = require('../routes/uploads');
+const { coursesRouter } = require('../routes/courses');
+const { examsRouter } = require('../routes/exams');
 
 test('authenticated upload API integration checks', { skip: !process.env.MONGO_URI }, async t => {
   await mongoose.connect(process.env.MONGO_URI);
   const app = express();
   app.use(express.json());
   app.use('/uploads', uploadsRouter);
+  app.use('/api/courses', coursesRouter);
+  app.use('/api/exams', examsRouter);
   const server = http.createServer(app);
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const base = 'http://127.0.0.1:' + server.address().port;
   const createdUsers = [];
   const createdExams = [];
+  const createdCourses = [];
+  const createdSubmissions = [];
 
   async function makeUser(overrides = {}) {
     const user = await User.create({
@@ -39,6 +47,12 @@ test('authenticated upload API integration checks', { skip: !process.env.MONGO_U
   }
   function token(user) {
     return jwt.sign({ id: String(user._id) }, process.env.JWT_CURRENT_SECRET, { expiresIn: '5m' });
+  }
+  async function request(path, user) {
+    const headers = {};
+    if (user) headers.authorization = 'Bearer ' + token(user);
+    const response = await fetch(base + path, { headers });
+    return { status: response.status, body: await response.json() };
   }
   async function post(path, body, user) {
     const headers = { 'content-type': 'application/json' };
@@ -109,6 +123,46 @@ test('authenticated upload API integration checks', { skip: !process.env.MONGO_U
       assert.equal(result.status, 400);
     });
 
+
+    await t.test('issues preview URLs only to students assigned to the course', async () => {
+      const manager = await makeUser({ role: 'manager' });
+      const student = await makeUser();
+      const course = await Course.create({
+        title: 'Preview integration', description: '', level: 'Beginner', instrument: 'Piano',
+        fileKey: 'course-materials/integration-preview', fileName: 'lesson.pdf',
+        fileSize: 20, contentType: 'application/pdf', fileType: 'application/pdf',
+        uploadedBy: manager._id
+      });
+      createdCourses.push(course._id);
+      const allowed = await request('/api/courses/' + course._id + '/view-url', student);
+      assert.equal(allowed.status, 200);
+      assert.match(allowed.body.url, /view\?token=/);
+
+      const otherStudent = await makeUser({ instrument: 'Guitar' });
+      const denied = await request('/api/courses/' + course._id + '/view-url', otherStudent);
+      assert.equal(denied.status, 403);
+    });
+
+    await t.test('prevents a student from downloading another student exam submission', async () => {
+      const manager = await makeUser({ role: 'manager' });
+      const owner = await makeUser();
+      const otherStudent = await makeUser();
+      const exam = await Exam.create({
+        title: 'Submission access', level: 'Beginner', instrument: 'Piano',
+        questions: [{ type: 'file', question: 'Upload performance' }],
+        createdBy: manager._id
+      });
+      createdExams.push(exam._id);
+      const submission = await Submission.create({
+        examId: exam._id, studentId: owner._id,
+        answers: [{ questionId: exam.questions[0]._id, type: 'file', fileKey: 'exam-answers/integration-private', fileName: 'answer.mp3' }],
+        totalPoints: 1, scoredPoints: 0, status: 'awaiting_grading'
+      });
+      createdSubmissions.push(submission._id);
+      const denied = await request('/api/exams/submissions/' + submission._id + '/file/' + exam.questions[0]._id, otherStudent);
+      assert.equal(denied.status, 403);
+    });
+
     await t.test('validates declared file size before starting remote storage', async () => {
       const manager = await makeUser({ role: 'manager' });
       const result = await post('/uploads/init', {
@@ -120,7 +174,9 @@ test('authenticated upload API integration checks', { skip: !process.env.MONGO_U
   } finally {
     await Promise.all([
       User.deleteMany({ _id: { $in: createdUsers } }),
-      Exam.deleteMany({ _id: { $in: createdExams } })
+      Exam.deleteMany({ _id: { $in: createdExams } }),
+      Course.deleteMany({ _id: { $in: createdCourses } }),
+      Submission.deleteMany({ _id: { $in: createdSubmissions } })
     ]);
     await new Promise(resolve => server.close(resolve));
     await mongoose.disconnect();
