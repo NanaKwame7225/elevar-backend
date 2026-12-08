@@ -16,8 +16,8 @@ const Exam = require('../models/Exam');
 const Course = require('../models/Course');
 const Submission = require('../models/Submission');
 const { uploadsRouter } = require('../routes/uploads');
-const { coursesRouter } = require('../routes/courses');
-const { examsRouter } = require('../routes/exams');
+const coursesRouter = require('../routes/courses');
+const examsRouter = require('../routes/exams');
 
 test('authenticated upload API integration checks', { skip: !process.env.MONGO_URI }, async t => {
   await mongoose.connect(process.env.MONGO_URI);
