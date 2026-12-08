@@ -35,6 +35,8 @@ test('downloaded target hashing reports bytes and SHA-256', async () => {
 test('missing target detection accepts AWS 404 shapes without masking other errors', () => {
   assert.equal(isNotFoundError({ name: 'NotFound' }), true);
   assert.equal(isNotFoundError({ Code: 'NoSuchKey' }), true);
+  assert.equal(isNotFoundError({ code: '404' }), true);
+  assert.equal(isNotFoundError({ $metadata: { httpStatusCode: '404' } }), true);
   assert.equal(isNotFoundError({ name: 'S3ServiceException', $metadata: { httpStatusCode: 404 } }), true);
   assert.equal(isNotFoundError({ name: 'AccessDenied', $metadata: { httpStatusCode: 403 } }), false);
   assert.equal(isNotFoundError(new Error('network unavailable')), false);
