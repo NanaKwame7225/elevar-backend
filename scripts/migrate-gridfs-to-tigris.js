@@ -15,17 +15,18 @@ const Course = require('../models/Course');
 const Submission = require('../models/Submission');
 
 function parseArgs(argv) {
-  const args = { execute: false, manifest: null, maxFiles: 10000, maxBytes: 100 * 1024 ** 3 };
+  const args = { execute: false, manifest: null, maxFiles: 10000, maxBytes: 100 * 1024 ** 3, maxFilesProvided: false, maxBytesProvided: false };
   for (const arg of argv) {
     if (arg === '--execute') args.execute = true;
     else if (arg.startsWith('--manifest=')) args.manifest = arg.slice('--manifest='.length);
-    else if (arg.startsWith('--max-files=')) args.maxFiles = Number(arg.slice('--max-files='.length));
-    else if (arg.startsWith('--max-bytes=')) args.maxBytes = Number(arg.slice('--max-bytes='.length));
+    else if (arg.startsWith('--max-files=')) { args.maxFiles = Number(arg.slice('--max-files='.length)); args.maxFilesProvided = true; }
+    else if (arg.startsWith('--max-bytes=')) { args.maxBytes = Number(arg.slice('--max-bytes='.length)); args.maxBytesProvided = true; }
     else if (arg === '--help' || arg === '-h') args.help = true;
     else throw new Error('Unknown argument: ' + arg);
   }
   if (!Number.isSafeInteger(args.maxFiles) || args.maxFiles < 1) throw new Error('--max-files must be a positive safe integer.');
   if (!Number.isSafeInteger(args.maxBytes) || args.maxBytes < 1) throw new Error('--max-bytes must be a positive safe integer.');
+  if (args.execute && (!args.maxFilesProvided || !args.maxBytesProvided)) throw new Error('--execute requires explicit --max-files and --max-bytes safety limits.');
   return args;
 }
 function targetKey(id) { return 'legacy-gridfs/' + String(id); }
@@ -76,7 +77,7 @@ async function main() {
   const args = parseArgs(process.argv.slice(2));
   if (args.help) {
     console.log('Usage: node scripts/migrate-gridfs-to-tigris.js [--execute] [--manifest=/path/file.json] [--max-files=10000] [--max-bytes=107374182400]');
-    console.log('Default is read-only dry-run. --execute copies and verifies; source GridFS and DB references remain untouched. The max-files/max-bytes limits are checked before processing.');
+    console.log('Default is read-only dry-run. --execute copies and verifies; source GridFS and DB references remain untouched. --execute requires explicit --max-files and --max-bytes limits, checked before processing.');
     return;
   }
   if (!process.env.MONGO_URI) throw new Error('MONGO_URI is required.');
