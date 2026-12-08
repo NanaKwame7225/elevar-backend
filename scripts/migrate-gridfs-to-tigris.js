@@ -25,6 +25,13 @@ function parseArgs(argv) {
   return args;
 }
 function targetKey(id) { return 'legacy-gridfs/' + String(id); }
+function isNotFoundError(err) {
+  const values = [err && err.name, err && err.Code, err && err.code, err && err.statusCode, err && err.$metadata && err.$metadata.httpStatusCode];
+  return values.some(value => {
+    const normalized = String(value || '').toLowerCase();
+    return normalized === '404' || normalized === 'notfound' || normalized === 'nosuchkey';
+  });
+}
 function sha256Transform(state) {
   return new Transform({
     transform(chunk, enc, callback) {
@@ -119,13 +126,19 @@ async function main() {
         }
         let existing = null;
         try { existing = await headObject(key); } catch (err) {
-          const code = err && (err.name || err.Code || err.$metadata && err.$metadata.httpStatusCode);
-          if (code !== 'NotFound' && code !== 'NoSuchKey' && code !== 404) throw err;
+          if (!isNotFoundError(err)) throw err;
         }
         if (existing) {
           const meta = existing.Metadata || {};
           if (Number(existing.ContentLength) !== sourceHash.bytes || meta.sha256 !== sourceHash.sha256) {
             throw new Error('Target key already exists but checksum/size does not match; refusing to overwrite.');
+          }
+          // Metadata and HEAD size are not sufficient proof: verify the bytes already
+          // stored at the deterministic key before treating this object as migrated.
+          const existingObject = await getObject(key);
+          const existingHash = await hashObject(existingObject.Body);
+          if (existingHash.bytes !== sourceHash.bytes || existingHash.sha256 !== sourceHash.sha256) {
+            throw new Error('Existing target object failed downloaded checksum verification; refusing to overwrite.');
           }
           row.status = 'already-verified';
           report.totals.alreadyVerified++;
@@ -157,4 +170,4 @@ async function main() {
   }
 }
 if (require.main === module) main().catch(err => { console.error('[gridfs-tigris-migration]', err.message); process.exitCode = 1; });
-module.exports = { parseArgs, targetKey, safeMetadata, hashObject };
+module.exports = { parseArgs, targetKey, safeMetadata, hashObject, isNotFoundError };
