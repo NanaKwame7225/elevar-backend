@@ -116,6 +116,7 @@ async function main() {
       if (!refs.length) report.totals.unreferencedGridFsFiles++;
       try {
         const sourceHash = await hashGridFile(bucket, file._id);
+        if (sourceHash.bytes !== Number(file.length || 0)) throw new Error('GridFS source byte count does not match its file record; refusing to migrate this object.');
         row.bytes = sourceHash.bytes;
         row.sha256 = sourceHash.sha256;
         report.totals.sourceBytes += sourceHash.bytes;
