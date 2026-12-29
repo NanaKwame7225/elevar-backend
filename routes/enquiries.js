@@ -3,6 +3,9 @@ const crypto = require('crypto');
 const { Enquiry, EnquiryConfig } = require('../models/Enquiry');
 const { requireAuth, requireRole } = require('../middleware/auth');
 const { sendSMS } = require('../utils/sms');
+const { createRateLimiter } = require('../middleware/rateLimit');
+const limitPublicEnquiry = createRateLimiter({ windowMs: 60 * 60 * 1000, max: 8, message: 'Too many enquiries. Please call the academy or try again later.' });
+const limitInboundSms = createRateLimiter({ windowMs: 60 * 1000, max: 30, message: 'Too many inbound messages.' });
 const router = express.Router();
 
 const DEFAULT_TEMPLATES = [
@@ -27,7 +30,7 @@ function safeEqual(a, b) {
 }
 
 // Public landing-page enquiry form. Do not expose internal student records here.
-router.post('/', async (req, res) => {
+router.post('/', limitPublicEnquiry, async (req, res) => {
   try {
     const name = String(req.body.name || '').trim().slice(0, 100);
     const phone = String(req.body.phone || '').trim().slice(0, 30);
@@ -46,7 +49,7 @@ router.post('/', async (req, res) => {
 
 // Provider-neutral inbound SMS webhook. Configure the SMS provider to POST
 // { from, message, messageId } and set ENQUIRY_WEBHOOK_SECRET in Render.
-router.post('/webhooks/sms', async (req, res) => {
+router.post('/webhooks/sms', limitInboundSms, async (req, res) => {
   try {
     const secret = process.env.ENQUIRY_WEBHOOK_SECRET;
     if (!secret || !safeEqual(req.headers['x-elevar-webhook-secret'], secret)) return res.status(401).json({ error: 'Webhook authentication failed.' });
