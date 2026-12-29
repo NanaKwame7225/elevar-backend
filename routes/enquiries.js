@@ -4,6 +4,7 @@ const { Enquiry, EnquiryConfig } = require('../models/Enquiry');
 const { requireAuth, requireRole } = require('../middleware/auth');
 const { sendSMS } = require('../utils/sms');
 const nodemailer = require('nodemailer');
+const User = require('../models/User');
 
 async function notifyAcademyByEmail(enquiry) {
   const { SMTP_HOST, SMTP_USER, SMTP_PASS } = process.env;
@@ -31,6 +32,24 @@ async function notifyAcademyByEmail(enquiry) {
   });
   return true;
 }
+async function notifyManagersBySms(enquiry) {
+  const managers = await User.find({ role: 'manager' }).select('phone').lean();
+  const recipients = [...new Set(managers.map(m => String(m.phone || '').trim()).filter(Boolean))];
+  if (!recipients.length) {
+    console.warn('[enquiries:sms] No manager phone numbers are configured on manager accounts.');
+    return false;
+  }
+  const message = [
+    'Elevar Music Academy: NEW ENQUIRY',
+    'From: ' + enquiry.name + ' (' + enquiry.phone + ')',
+    'Course: ' + enquiry.topic,
+    'Open Manager Portal > Enquiry Desk.',
+    'Ref: ' + String(enquiry._id)
+  ].join(' ');
+  const result = await sendSMS(recipients, message);
+  return !!(result && !result.error && !result.skipped);
+}
+
 const { createRateLimiter } = require('../middleware/rateLimit');
 const limitPublicEnquiry = createRateLimiter({ windowMs: 60 * 60 * 1000, max: 8, message: 'Too many enquiries. Please call the academy or try again later.' });
 const limitInboundSms = createRateLimiter({ windowMs: 60 * 1000, max: 30, message: 'Too many inbound messages.' });
@@ -71,11 +90,14 @@ router.post('/', limitPublicEnquiry, async (req, res) => {
     let emailSent = false;
     try { emailSent = await notifyAcademyByEmail(enquiry); }
     catch (mailErr) { console.error('[enquiries:email:failed]', mailErr && mailErr.message ? mailErr.message : mailErr); }
+    let managerSmsSent = false;
+    try { managerSmsSent = await notifyManagersBySms(enquiry); }
+    catch (smsErr) { console.error('[enquiries:sms:manager-failed]', smsErr && smsErr.message ? smsErr.message : smsErr); }
     res.status(201).json({
-      message: emailSent
-        ? 'Thank you. Your enquiry has been received and forwarded to the academy.'
-        : 'Thank you. Your enquiry has been saved. Email notification is awaiting mail-service configuration.',
-      reference: String(enquiry._id), emailNotificationSent: emailSent
+      message: 'Thank you. Your enquiry has been received.',
+      reference: String(enquiry._id),
+      emailNotificationSent: emailSent,
+      managerSmsNotificationSent: managerSmsSent
     });
   } catch (err) {
     console.error('[enquiries:create]', err);
