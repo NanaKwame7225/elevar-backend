@@ -118,6 +118,8 @@ router.post('/webhooks/sms', limitInboundSms, async (req, res) => {
     const template = matchTemplate(message, config);
     const reply = template ? template.response : config.fallbackResponse;
     const enquiry = await Enquiry.create({ name: 'SMS enquiry', phone, topic: template ? template.label : 'SMS enquiry', message, channel: 'sms', status: 'new', providerMessageId: String(req.body.messageId || '').slice(0, 160) });
+    try { await notifyManagersBySms(enquiry); }
+    catch (notifyErr) { console.error('[enquiries:sms:manager-failed]', notifyErr && notifyErr.message ? notifyErr.message : notifyErr); }
     let sent = false;
     if (config.autoReplyEnabled && template) {
       const result = await sendSMS(phone, reply);
