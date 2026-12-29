@@ -3,6 +3,34 @@ const crypto = require('crypto');
 const { Enquiry, EnquiryConfig } = require('../models/Enquiry');
 const { requireAuth, requireRole } = require('../middleware/auth');
 const { sendSMS } = require('../utils/sms');
+const nodemailer = require('nodemailer');
+
+async function notifyAcademyByEmail(enquiry) {
+  const { SMTP_HOST, SMTP_USER, SMTP_PASS } = process.env;
+  if (!SMTP_HOST || !SMTP_USER || !SMTP_PASS) {
+    console.warn('[enquiries:email] SMTP is not configured; enquiry stored but email notification was not sent.');
+    return false;
+  }
+  const port = Number(process.env.SMTP_PORT || 587);
+  const transporter = nodemailer.createTransport({
+    host: SMTP_HOST, port, secure: String(process.env.SMTP_SECURE || 'false') === 'true',
+    auth: { user: SMTP_USER, pass: SMTP_PASS },
+    connectionTimeout: 10000, greetingTimeout: 10000, socketTimeout: 15000
+  });
+  await transporter.sendMail({
+    from: process.env.ENQUIRY_NOTIFY_FROM || SMTP_USER,
+    to: 'Lincolnasomani@gmail.com',
+    replyTo: enquiry.email || undefined,
+    subject: 'New Elevar Music Academy enquiry: ' + enquiry.topic,
+    text: [
+      'A new enquiry has been submitted through the Elevar Music Academy website.',
+      '', 'Name: ' + enquiry.name, 'Phone: ' + enquiry.phone,
+      'Email: ' + (enquiry.email || 'Not provided'), 'Course / topic: ' + enquiry.topic,
+      '', 'Message:', enquiry.message, '', 'Enquiry reference: ' + enquiry._id
+    ].join('\\n')
+  });
+  return true;
+}
 const { createRateLimiter } = require('../middleware/rateLimit');
 const limitPublicEnquiry = createRateLimiter({ windowMs: 60 * 60 * 1000, max: 8, message: 'Too many enquiries. Please call the academy or try again later.' });
 const limitInboundSms = createRateLimiter({ windowMs: 60 * 1000, max: 30, message: 'Too many inbound messages.' });
@@ -40,7 +68,15 @@ router.post('/', limitPublicEnquiry, async (req, res) => {
     if (!name || !phone || !message) return res.status(400).json({ error: 'Name, phone number and enquiry are required.' });
     if (!/^[+0-9()\s.-]{7,30}$/.test(phone)) return res.status(400).json({ error: 'Enter a valid phone number.' });
     const enquiry = await Enquiry.create({ name, phone, email, topic, message, channel: 'web' });
-    res.status(201).json({ message: 'Thank you. Your enquiry has been received.', reference: String(enquiry._id) });
+    let emailSent = false;
+    try { emailSent = await notifyAcademyByEmail(enquiry); }
+    catch (mailErr) { console.error('[enquiries:email:failed]', mailErr && mailErr.message ? mailErr.message : mailErr); }
+    res.status(201).json({
+      message: emailSent
+        ? 'Thank you. Your enquiry has been received and forwarded to the academy.'
+        : 'Thank you. Your enquiry has been saved. Email notification is awaiting mail-service configuration.',
+      reference: String(enquiry._id), emailNotificationSent: emailSent
+    });
   } catch (err) {
     console.error('[enquiries:create]', err);
     res.status(500).json({ error: 'Could not save your enquiry. Please call the academy.' });
