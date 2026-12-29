@@ -19,6 +19,10 @@ Existing variables detected by name on the Render service include `MONGO_URI`, `
 
 Add a strong, private `ENQUIRY_WEBHOOK_SECRET` value in Render. Do not commit the real secret to GitHub. The sample value in `.env.example` is only a placeholder.
 
+## mNotify number supplied for inbound routing
+
+The academy has supplied `0557023768` as its mNotify number. Treat this as the provider-side number to be associated with Elevar inbound messaging/voice routing; it is not an SMS sender ID and must not be placed in `MNOTIFY_SENDER_ID`. The existing `MNOTIFY_SENDER_ID` remains the approved alphanumeric sender name used for outbound SMS. The mNotify account must confirm that `0557023768` is active for inbound SMS and/or voice/IVR, and configure the callback/routing to the deployed Elevar service before this channel can be marked live.
+
 ## Inbound SMS assistant
 
 The backend exposes:
