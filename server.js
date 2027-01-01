@@ -13,6 +13,7 @@ const { uploadsRouter, migrateExistingCourseWatermarks } = require('./routes/upl
 const smsRoutes = require('./routes/sms');
 const enquiryRoutes = require('./routes/enquiries');
 const operationsRoutes = require('./routes/operations');
+const siteContentRoutes = require('./routes/site-content');
 
 const app = express();
 app.disable('x-powered-by');
@@ -52,6 +53,7 @@ app.use('/api/uploads', uploadsRouter);
 app.use('/api/sms', smsRoutes);
 app.use('/api/enquiries', enquiryRoutes);
 app.use('/api/operations', operationsRoutes);
+app.use('/api/site-content', siteContentRoutes);
 
 const PORT = process.env.PORT || 8080;
 const MONGO_URI = process.env.MONGO_URI;
