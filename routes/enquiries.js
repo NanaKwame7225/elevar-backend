@@ -170,6 +170,18 @@ router.put('/settings', requireAuth, requireRole('manager'), async (req, res) =>
     res.json(config);
   } catch (err) { res.status(400).json({ error: 'Could not save assistant settings.' }); }
 });
+// Managers may permanently remove an enquiry after reviewing it in the Enquiry Desk.
+router.delete('/:id', requireAuth, requireRole('manager'), async (req, res) => {
+  try {
+    const enquiry = await Enquiry.findByIdAndDelete(req.params.id);
+    if (!enquiry) return res.status(404).json({ error: 'Enquiry not found.' });
+    res.json({ message: 'Enquiry deleted.', id: String(enquiry._id) });
+  } catch (err) {
+    console.error('[enquiries:delete]', err);
+    res.status(500).json({ error: 'Could not delete enquiry.' });
+  }
+});
+
 router.patch('/:id', requireAuth, requireRole('manager'), async (req, res) => {
   try {
     const enquiry = await Enquiry.findById(req.params.id);
