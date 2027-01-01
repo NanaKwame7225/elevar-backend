@@ -11,11 +11,13 @@ const examRoutes = require('./routes/exams');
 const settingsRoutes = require('./routes/settings');
 const { uploadsRouter, migrateExistingCourseWatermarks } = require('./routes/uploads');
 const smsRoutes = require('./routes/sms');
+const enquiryRoutes = require('./routes/enquiries');
+const operationsRoutes = require('./routes/operations');
 
 const app = express();
 app.disable('x-powered-by');
 app.set('trust proxy', 1);
-const allowedOrigins = new Set(['https://nanakwame7225.github.io', ...(process.env.CORS_ORIGINS || '').split(',').map(origin => origin.trim()).filter(Boolean)]);
+const allowedOrigins = new Set(['https://nanakwame7225.github.io', 'https://elevar-music-academy.onrender.com', ...(process.env.CORS_ORIGINS || '').split(',').map(origin => origin.trim()).filter(Boolean)]);
 if (process.env.NODE_ENV !== 'production') {
   allowedOrigins.add('http://localhost:5500');
   allowedOrigins.add('http://127.0.0.1:5500');
@@ -48,6 +50,8 @@ app.use('/api/exams', examRoutes);
 app.use('/api/settings', settingsRoutes);
 app.use('/api/uploads', uploadsRouter);
 app.use('/api/sms', smsRoutes);
+app.use('/api/enquiries', enquiryRoutes);
+app.use('/api/operations', operationsRoutes);
 
 const PORT = process.env.PORT || 8080;
 const MONGO_URI = process.env.MONGO_URI;
