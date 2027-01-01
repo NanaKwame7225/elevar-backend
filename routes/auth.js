@@ -17,6 +17,30 @@ const router = express.Router();
 // The academy owner confirmed these enquiry-alert destinations for this manager.
 const CONFIRMED_MANAGER_EMAIL = 'lincolnasomani@gmail.com';
 const CONFIRMED_MANAGER_NUMBERS = ['0256389149', '0557023768'];
+async function notifyManagersOfStudentSignup(student) {
+  const managers = await User.find({ role: 'manager' }).select('phone managerSmsNumbers').lean();
+  const recipients = [...new Set(managers.flatMap(manager =>
+    Array.isArray(manager.managerSmsNumbers) && manager.managerSmsNumbers.length
+      ? manager.managerSmsNumbers
+      : [manager.phone]
+  ).map(number => String(number || '').trim()).filter(Boolean))];
+  if (!recipients.length) {
+    console.warn('[registration:sms] No manager phone numbers are configured.');
+    return false;
+  }
+  const message = [
+    'Elevar Music Academy: NEW STUDENT SIGN-UP',
+    'Name: ' + student.name,
+    'Phone: ' + student.phone,
+    'Email: ' + student.email,
+    'Course: ' + (student.instrument || 'Not selected'),
+    'Level: ' + (student.level || 'Not selected'),
+    'Status: Pending manager approval.'
+  ].join(' ');
+  const result = await sendSMS(recipients, message);
+  return !!(result && !result.error && !result.skipped);
+}
+
 async function seedConfirmedManagerNumbers(user) {
   if (user && user.role === 'manager' && String(user.email || '').toLowerCase() === CONFIRMED_MANAGER_EMAIL) {
     const existing = Array.isArray(user.managerSmsNumbers) ? user.managerSmsNumbers : [];
@@ -57,6 +81,7 @@ router.post('/register', limitRegistration, async (req, res) => {
     });
 
     sendSMS(phone, templates.registrationReceived(name)).catch(() => {});
+    notifyManagersOfStudentSignup(user).catch(err => console.error('[registration:sms:manager-failed]', err && err.message ? err.message : err));
 
     res.status(201).json({
       message: requestedRole === 'manager'
