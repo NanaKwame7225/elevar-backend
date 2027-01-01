@@ -406,25 +406,47 @@ router.post('/change-password', requireAuth, async (req, res) => {
 });
 
 // --- Manager resets a student's password (for locked-out students) ---
-// Manager sets a temporary password and tells the student, or the student
-// gets it by SMS so they can log in and change it themselves.
+// Managers choose the new password and may optionally send it to the student's registered phone.
 router.post('/reset-password/:userId', requireAuth, requireRole('manager'), async (req, res) => {
   try {
+    const newPassword = String(req.body.newPassword || '');
+    const notifyBySms = req.body.notifyBySms === true;
+    if (newPassword.length < 8) {
+      return res.status(400).json({ error: 'New password must be at least 8 characters.' });
+    }
     const target = await User.findById(req.params.userId);
-    if (!target || target.role !== 'student') return res.status(404).json({ error: 'Student account not found' });
-    const crypto = require('crypto');
-    const temporaryPassword = crypto.randomBytes(9).toString('base64url');
-    target.password = await bcrypt.hash(temporaryPassword, 12);
+    if (!target || target.role !== 'student') {
+      return res.status(404).json({ error: 'Student account not found.' });
+    }
+
+    target.password = await bcrypt.hash(newPassword, 12);
     target.passwordResetCodeHash = null;
     target.passwordResetExpiresAt = null;
     await target.save();
-    const smsResult = await sendSMS(target.phone, `Elevar Music Academy: Your password has been reset by the academy manager. Temporary password: ${temporaryPassword}. Please log in and change it immediately.`);
-    res.json({
-      message: smsResult && !smsResult.skipped && !smsResult.error        ? `A temporary password was sent to ${target.name}'s registered phone.`
-        : `SMS could not be confirmed. Share this temporary password securely with ${target.name}.`,
-      ...(smsResult && (smsResult.skipped || smsResult.error) ? { temporaryPassword } : {})
-    });
-  } catch (err) { res.status(500).json({ error: 'Could not reset the student password.' }); }
+
+    let smsSent = false;
+    let smsMessage = 'Password reset successfully. Share the new password securely with the student.';
+    if (notifyBySms) {
+      try {
+        const smsResult = await sendSMS(
+          target.phone,
+          'Elevar Music Academy: Your password has been reset by the academy manager. Your new password is: ' + newPassword + '. Please sign in and change it immediately.'
+        );
+        smsSent = !!(smsResult && !smsResult.skipped && !smsResult.error);
+        smsMessage = smsSent
+          ? 'Password reset successfully and SMS sent to ' + target.name + "'s registered phone."
+          : 'Password reset successfully, but SMS delivery could not be confirmed. Share the password securely with the student.';
+      } catch (smsError) {
+        console.error('[student-password-reset:sms]', smsError && smsError.message ? smsError.message : smsError);
+        smsMessage = 'Password reset successfully, but SMS could not be sent. Share the password securely with the student.';
+      }
+    }
+
+    res.json({ message: smsMessage, smsSent, student: { id: target._id, name: target.name, phone: target.phone } });
+  } catch (err) {
+    console.error('[student-password-reset]', err);
+    res.status(500).json({ error: 'Could not reset the student password.' });
+  }
 });
 
 // --- Manager edits a student's details (name, phone, level, instrument) ---
