@@ -14,6 +14,17 @@ const limitResetPassword = createRateLimiter({ windowMs: 15 * 60 * 1000, max: 12
 
 const router = express.Router();
 
+// The academy owner confirmed these enquiry-alert destinations for this manager.
+const CONFIRMED_MANAGER_EMAIL = 'lincolnasomani@gmail.com';
+const CONFIRMED_MANAGER_NUMBERS = ['0256389149', '0557023768'];
+async function seedConfirmedManagerNumbers(user) {
+  if (user && user.role === 'manager' && String(user.email || '').toLowerCase() === CONFIRMED_MANAGER_EMAIL) {
+    const existing = Array.isArray(user.managerSmsNumbers) ? user.managerSmsNumbers : [];
+    user.managerSmsNumbers = [...new Set([...existing, ...CONFIRMED_MANAGER_NUMBERS])];
+    await user.save();
+  }
+}
+
 // Anyone can register as a student. A 'manager' role can also be requested,
 // but per academy policy every new account (student or manager) starts
 // 'pending' until an existing approved manager approves it.
@@ -170,6 +181,7 @@ router.post('/login', limitLogin, async (req, res) => {
       return res.status(403).json({ error: 'Your account request was not approved. Contact the academy.' });
     }
 
+    await seedConfirmedManagerNumbers(user);
     const token = jwt.sign({ id: user._id, role: user.role }, JWT_SECRET, { expiresIn: '7d' });
     res.json({
       token,
@@ -177,8 +189,7 @@ router.post('/login', limitLogin, async (req, res) => {
         id: user._id, name: user.name, email: user.email, role: user.role,
         level: user.level, instrument: user.instrument
       }
-    });
-  } catch (err) {
+    });  } catch (err) {
     res.status(500).json({ error: err.message });
   }
 });
@@ -224,12 +235,39 @@ router.post('/reset-password', limitResetPassword, async (req, res) => {
   }
 });
 
-router.get('/me', requireAuth, (req, res) => {
+router.get('/me', requireAuth, async (req, res) => {
   const u = req.user;
+  await seedConfirmedManagerNumbers(u);
   res.json({
     id: u._id, name: u.name, email: u.email, phone: u.phone, role: u.role,
-    status: u.status, level: u.level, instrument: u.instrument
+    status: u.status, level: u.level, instrument: u.instrument,
+    managerSmsNumbers: u.role === 'manager' ? (u.managerSmsNumbers || []) : undefined
   });
+});
+
+// Managers control only their own enquiry-alert destinations.
+router.get('/manager/sms-numbers', requireAuth, requireRole('manager'), (req, res) => {
+  res.json({ numbers: req.user.managerSmsNumbers || [] });
+});
+router.post('/manager/sms-numbers', requireAuth, requireRole('manager'), async (req, res) => {
+  try {
+    const number = String(req.body.number || '').trim();
+    if (!/^[+0-9()\\s.-]{7,30}$/.test(number)) return res.status(400).json({ error: 'Enter a valid phone number.' });
+    const numbers = req.user.managerSmsNumbers || [];
+    if (!numbers.includes(number)) numbers.push(number);
+    req.user.managerSmsNumbers = [...new Set(numbers)];
+    await req.user.save();
+    res.status(201).json({ numbers: req.user.managerSmsNumbers, message: 'SMS alert number added.' });
+  } catch (err) { res.status(500).json({ error: 'Could not add SMS alert number.' }); }
+});
+router.delete('/manager/sms-numbers', requireAuth, requireRole('manager'), async (req, res) => {
+  try {
+    const number = String(req.body.number || '').trim();
+    if (!number) return res.status(400).json({ error: 'Choose a number to remove.' });
+    req.user.managerSmsNumbers = (req.user.managerSmsNumbers || []).filter(n => n !== number);
+    await req.user.save();
+    res.json({ numbers: req.user.managerSmsNumbers, message: 'SMS alert number removed.' });
+  } catch (err) { res.status(500).json({ error: 'Could not remove SMS alert number.' }); }
 });
 
 // --- Manager: list pending / all users, approve + assign level & instrument ---
@@ -357,8 +395,7 @@ router.post('/reset-password/:userId', requireAuth, requireRole('manager'), asyn
     await target.save();
     const smsResult = await sendSMS(target.phone, `Elevar Music Academy: Your password has been reset by the academy manager. Temporary password: ${temporaryPassword}. Please log in and change it immediately.`);
     res.json({
-      message: smsResult && !smsResult.skipped && !smsResult.error
-        ? `A temporary password was sent to ${target.name}'s registered phone.`
+      message: smsResult && !smsResult.skipped && !smsResult.error        ? `A temporary password was sent to ${target.name}'s registered phone.`
         : `SMS could not be confirmed. Share this temporary password securely with ${target.name}.`,
       ...(smsResult && (smsResult.skipped || smsResult.error) ? { temporaryPassword } : {})
     });
