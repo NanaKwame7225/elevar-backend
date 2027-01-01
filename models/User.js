@@ -3,7 +3,8 @@ const mongoose = require('mongoose');
 const userSchema = new mongoose.Schema({
   name: { type: String, required: true },
   email: { type: String, required: true, unique: true, lowercase: true, trim: true },
-  phone: { type: String, required: true }, // for SMS via Mnotify, e.g. 0557366229
+  phone: { type: String, required: true }, // primary account phone
+  managerSmsNumbers: { type: [{ type: String, trim: true }], default: undefined }, // manager-controlled enquiry alert recipients
   password: { type: String, required: true },
   role: { type: String, enum: ['student', 'manager', 'trainer'], default: 'student' },
 
