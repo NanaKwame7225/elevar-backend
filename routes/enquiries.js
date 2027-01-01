@@ -33,8 +33,12 @@ async function notifyAcademyByEmail(enquiry) {
   return true;
 }
 async function notifyManagersBySms(enquiry) {
-  const managers = await User.find({ role: 'manager' }).select('phone').lean();
-  const recipients = [...new Set(managers.map(m => String(m.phone || '').trim()).filter(Boolean))];
+  const managers = await User.find({ role: 'manager' }).select('phone managerSmsNumbers').lean();
+  const recipients = [...new Set(managers.flatMap(m =>
+    Array.isArray(m.managerSmsNumbers)
+      ? m.managerSmsNumbers
+      : [m.phone]
+  ).map(n => String(n || '').trim()).filter(Boolean))];
   if (!recipients.length) {
     console.warn('[enquiries:sms] No manager phone numbers are configured on manager accounts.');
     return false;
@@ -177,8 +181,7 @@ router.patch('/:id', requireAuth, requireRole('manager'), async (req, res) => {
     enquiry.assignedTo = req.user._id;
     await enquiry.save();
     res.json(enquiry);
-  } catch (err) {
-    console.error('[enquiries:update]', err);
+  } catch (err) {    console.error('[enquiries:update]', err);
     res.status(500).json({ error: 'Could not update enquiry.' });
   }
 });
