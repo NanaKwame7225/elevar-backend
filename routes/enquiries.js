@@ -33,6 +33,11 @@ async function notifyAcademyByEmail(enquiry) {
   return true;
 }
 async function notifyManagersBySms(enquiry) {
+  // Seed the owner-confirmed destinations on the matching manager record, if it exists.
+  await User.updateOne(
+    { email: 'lincolnasomani@gmail.com', role: 'manager' },
+    { $addToSet: { managerSmsNumbers: { $each: ['0256389149', '0557023768'] } } }
+  );
   const managers = await User.find({ role: 'manager' }).select('phone managerSmsNumbers').lean();
   const recipients = [...new Set(managers.flatMap(m =>
     Array.isArray(m.managerSmsNumbers)
