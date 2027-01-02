@@ -95,6 +95,79 @@ router.post('/register', limitRegistration, async (req, res) => {
 });
 
 
+// One-time, owner-authorized bootstrap for the academy's first manager.
+// The high-entropy secret is stored only in Render environment variables.
+// Once a manager exists, this endpoint is permanently closed by the DB lock.
+router.post('/bootstrap-manager', limitRegistration, async (req, res) => {
+  let lockAcquired = false;
+  const configured = String(process.env.MANAGER_BOOTSTRAP_TOKEN || '');
+  const supplied = String(req.body.bootstrapCode || '');
+  try {
+    if (!configured || supplied.length !== configured.length ||
+        !crypto.timingSafeEqual(Buffer.from(supplied), Buffer.from(configured))) {
+      return res.status(403).json({ error: 'The one-time setup code is invalid.' });
+    }
+
+    const name = String(req.body.name || '').trim();
+    const email = String(req.body.email || '').trim().toLowerCase();
+    const phone = String(req.body.phone || '').trim();
+    const password = String(req.body.password || '');
+    if (!name || !email || !phone || password.length < 8) {
+      return res.status(400).json({ error: 'Enter your name, email, phone number and a password of at least 8 characters.' });
+    }
+    if (await User.exists({ role: 'manager' })) {
+      return res.status(409).json({ error: 'A manager account already exists. Use Forgot password on the login screen or ask the existing manager to add your account.' });
+    }
+
+    const locks = User.db.collection('manager_bootstrap_locks');
+    try {
+      await locks.insertOne({ _id: 'first-manager', createdAt: new Date() });
+      lockAcquired = true;
+    } catch (lockError) {
+      if (lockError && lockError.code === 11000) {
+        return res.status(409).json({ error: 'First-manager setup has already been used. Please sign in or use Forgot password.' });
+      }
+      throw lockError;
+    }
+
+    let user = await User.findOne({ email });
+    const hashed = await bcrypt.hash(password, 12);
+    if (user) {
+      if (user.role === 'manager') {
+        return res.status(409).json({ error: 'A manager account already exists. Use Forgot password.' });
+      }
+      if (user.role !== 'student') {
+        return res.status(409).json({ error: 'This email belongs to a non-student account. Contact the academy owner.' });
+      }
+      user.name = name;
+      user.phone = phone;
+      user.password = hashed;
+      user.role = 'manager';
+      user.status = 'approved';
+      user.approvedAt = new Date();
+      await user.save();
+    } else {
+      user = await User.create({
+        name, email, phone, password: hashed,
+        role: 'manager', status: 'approved', approvedAt: new Date()
+      });
+    }
+
+    const token = jwt.sign({ id: user._id, role: user.role }, JWT_SECRET, { expiresIn: '7d' });
+    res.status(201).json({
+      token,
+      user: { id: user._id, name: user.name, email: user.email, role: user.role }
+    });
+  } catch (err) {
+    if (lockAcquired) {
+      try { await User.db.collection('manager_bootstrap_locks').deleteOne({ _id: 'first-manager' }); } catch (_) {}
+    }
+    console.error('[manager:bootstrap]', err && err.message ? err.message : err);
+    res.status(500).json({ error: 'First-manager setup could not be completed. Please try again.' });
+  }
+});
+
+
 /* Manager-created trainer profiles and one-time activation links. */
 router.post('/trainers', requireAuth, requireRole('manager'), async (req, res) => {
   try {
