@@ -36,6 +36,20 @@ app.use((req, res, next) => {
 });
 app.use(express.json({ limit: '10mb' }));
 
+app.use('/api', (req, res, next) => {
+  if (mongoose.connection.readyState !== 1) {
+    res.set('Retry-After', '2');
+    res.set('Cache-Control', 'no-store');
+    return res.status(503).json({
+      error: 'The academy system is starting. Please wait a moment and try again.',
+      code: 'DATABASE_STARTING',
+      retryable: true
+    });
+  }
+  next();
+});
+
+
 app.get('/', (req, res) => {
   res.json({ status: 'ok', service: 'Elevar Music Academy API' });
 });
@@ -63,11 +77,12 @@ if (!MONGO_URI) {
   process.exit(1);
 }
 
+app.listen(PORT, () => console.log(`Elevar Music Academy API listening on port ${PORT}; database readiness is reported separately`));
+
 mongoose.connect(MONGO_URI)
   .then(() => {
     console.log('MongoDB connected');
     initGridFS();
-    app.listen(PORT, () => console.log(`Elevar Music Academy API running on port ${PORT}`));
     // Existing-file watermark backfill is intentionally opt-in.
     // Render restarts/redeploys can interrupt long video conversions; starting
     // the full scan on every boot repeatedly reprocesses the same files.
